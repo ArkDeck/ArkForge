@@ -213,14 +213,14 @@ fn the_durability_boundary_stays_recorded_as_open() {
         "AD-017 must name what would be needed to close it: {row}"
     );
 
-    const ARCHITECTURE: &str = include_str!("../../../docs/architecture.md");
-    assert!(
-        ARCHITECTURE.contains("#### 13.2.1 durability 的边界（AD-017）"),
-        "the durability limit must appear in the architecture, not only in a module comment"
+    assert_eq!(
+        arkforge_engine::durable::JOURNAL_DURABILITY_SCOPE,
+        arkforge_engine::durable::DurabilityScope::ProcessDeathOnly,
+        "durable journal must declare process-death-only scope until power-loss evidence exists"
     );
     assert!(
-        ARCHITECTURE.contains("不声明掉电安全"),
-        "13.2.1 must say plainly that power-loss safety is not claimed"
+        !arkforge_engine::durable::JOURNAL_DURABILITY_SCOPE.claims_power_loss_safety(),
+        "power-loss safety must not be claimed without F_FULLFSYNC and power-loss evidence"
     );
 }
 

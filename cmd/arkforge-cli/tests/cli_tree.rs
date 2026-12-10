@@ -255,3 +255,42 @@ fn the_surfaces_this_change_added_are_all_present() {
         assert!(index.contains(schema), "{schema} is not published anywhere");
     }
 }
+
+#[test]
+fn no_broad_confirmation_override_flag_exists_anywhere() {
+    // AF-CLI-004: execution requires sealed plan digest + complete ack set;
+    // no command may expose --yes / --force / --auto-approve style overrides.
+    let index = run(&["help", "--all", "--format", "json"]);
+    let forbidden_options = [
+        "--yes",
+        "-y",
+        "--force",
+        "-f",
+        "--skip-confirm",
+        "--no-confirm",
+        "--auto-approve",
+    ];
+    for option in index.split("\"name\":\"").skip(1) {
+        let name = option.split_once('"').unwrap().0;
+        assert!(
+            !forbidden_options.contains(&name),
+            "broad confirmation override option {name:?} is published in the command tree"
+        );
+    }
+    for argv in [
+        &["apply", "--yes"][..],
+        &["apply", "--force"][..],
+        &["flash", "run", "--yes"][..],
+        &["flash", "run", "--force"][..],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_arkforge"))
+            .args(argv)
+            .output()
+            .expect("arkforge CLI should start");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "CLI must reject broad override argv {argv:?} with exit code 2"
+        );
+    }
+}

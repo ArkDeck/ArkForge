@@ -7,7 +7,9 @@
 //!
 //! - `public.sock` (0600): inspect, discover, probe, job status and guides;
 //! - `controller.sock` (0600): the above plus import, execution and permits.
-//!
+
+#![forbid(unsafe_code)]
+
 use arkforge_ipc::contract::handshake_refusal;
 use arkforge_ipc::framing::{read_frame, write_frame};
 use arkforge_ipc::messages::{Hello, HelloAck, Request, Response};

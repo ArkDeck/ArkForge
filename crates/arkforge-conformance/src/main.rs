@@ -2,6 +2,8 @@
 //! `arkforge-conformance check [DIR]` reports drift and exits non-zero on any;
 //! `arkforge-conformance validate [REPO]` validates published model instances.
 
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 

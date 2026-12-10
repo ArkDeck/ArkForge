@@ -204,6 +204,22 @@ fn unsafe_is_confined_to_audited_boundaries() {
             if entry.file_name().to_str() == Some("arkforge-usb") {
                 continue;
             }
+            for crate_root in ["src/lib.rs", "src/main.rs"] {
+                let root_file = entry.path().join(crate_root);
+                if root_file.exists() {
+                    let source = std::fs::read_to_string(&root_file).expect("crate root");
+                    let expected_attr = if entry.file_name().to_str() == Some("arkforge-core") {
+                        "#![deny(unsafe_code)]"
+                    } else {
+                        "#![forbid(unsafe_code)]"
+                    };
+                    assert!(
+                        source.contains(expected_attr),
+                        "{} must declare {expected_attr} so the compiler enforces unsafe boundaries",
+                        root_file.display()
+                    );
+                }
+            }
             let src = entry.path().join("src");
             let mut sources = Vec::new();
             collect(&src, &mut sources);
@@ -393,32 +409,36 @@ fn the_workspace_has_no_third_party_runtime_dependencies() {
     // AFD-0001. A dependency added without a decision record would show up as a
     // non-path dependency here.
     let root = repo_root();
+    let mut manifests = vec![root.join("Cargo.toml")];
     for directory in ["crates", "cmd"] {
         for entry in std::fs::read_dir(root.join(directory)).expect("workspace directory") {
             let entry = entry.expect("directory entry");
             let manifest_path = entry.path().join("Cargo.toml");
-            if !manifest_path.exists() {
+            if manifest_path.exists() {
+                manifests.push(manifest_path);
+            }
+        }
+    }
+    for manifest_path in manifests {
+        let manifest = std::fs::read_to_string(&manifest_path).expect("manifest");
+        let mut in_dependencies = false;
+        for line in manifest.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                in_dependencies = trimmed.starts_with("[dependencies")
+                    || trimmed.starts_with("[dev-dependencies")
+                    || trimmed.starts_with("[build-dependencies")
+                    || trimmed.starts_with("[workspace.dependencies");
                 continue;
             }
-            let manifest = std::fs::read_to_string(&manifest_path).expect("manifest");
-            let mut in_dependencies = false;
-            for line in manifest.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with('[') {
-                    in_dependencies = trimmed.starts_with("[dependencies")
-                        || trimmed.starts_with("[dev-dependencies")
-                        || trimmed.starts_with("[build-dependencies");
-                    continue;
-                }
-                if !in_dependencies || trimmed.is_empty() || trimmed.starts_with('#') {
-                    continue;
-                }
-                assert!(
-                    trimmed.contains("path ="),
-                    "{}: {trimmed:?} is not a path dependency; see AFD-0001",
-                    manifest_path.display()
-                );
+            if !in_dependencies || trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
             }
+            assert!(
+                trimmed.contains("path ="),
+                "{}: {trimmed:?} is not a path dependency; see AFD-0001",
+                manifest_path.display()
+            );
         }
     }
     // And no lockfile entries from a registry.
@@ -430,6 +450,319 @@ fn the_workspace_has_no_third_party_runtime_dependencies() {
             "Cargo.lock references a registry source; see AFD-0001"
         );
     }
+}
+
+/// Strips comments and `#[cfg(test)]` blocks so guards check shipped runtime code
+/// without forcing tests to hide forbidden names.
+fn non_test_code_only(source: &str) -> String {
+    let mut out = Vec::new();
+    let mut skipping_test_item = false;
+    let mut awaiting_test_block = false;
+    let mut brace_depth: usize = 0;
+
+    for raw_line in source.lines() {
+        let trimmed = raw_line.trim_start();
+        let line = if trimmed.starts_with("//") {
+            ""
+        } else {
+            raw_line.split("//").next().unwrap_or("")
+        };
+        let code_trimmed = line.trim();
+
+        if skipping_test_item {
+            for ch in code_trimmed.chars() {
+                match ch {
+                    '{' => {
+                        awaiting_test_block = false;
+                        brace_depth += 1;
+                    }
+                    '}' => {
+                        brace_depth = brace_depth.saturating_sub(1);
+                    }
+                    _ => {}
+                }
+            }
+            if !awaiting_test_block && brace_depth == 0 {
+                skipping_test_item = false;
+            }
+            continue;
+        }
+
+        if code_trimmed.starts_with("#[cfg(test)]") {
+            skipping_test_item = true;
+            awaiting_test_block = true;
+            brace_depth = 0;
+            for ch in code_trimmed.chars() {
+                match ch {
+                    '{' => {
+                        awaiting_test_block = false;
+                        brace_depth += 1;
+                    }
+                    '}' => {
+                        brace_depth = brace_depth.saturating_sub(1);
+                    }
+                    _ => {}
+                }
+            }
+            if !awaiting_test_block && brace_depth == 0 {
+                skipping_test_item = false;
+            }
+            continue;
+        }
+
+        out.push(line);
+    }
+    out.join("\n")
+}
+
+#[test]
+fn no_runtime_source_references_retired_vendor_tools() {
+    // NRU-004 retired vendor flashing binaries (rkdeveloptool, CmdDloader,
+    // --rockusb-port). Runtime sources must remain native-only.
+    let root = repo_root();
+    let forbidden = [
+        "rkdeveloptool",
+        "CmdDloader",
+        "--rockusb-port",
+        "HostFixedToolPort",
+    ];
+    for directory in ["crates", "cmd"] {
+        for entry in std::fs::read_dir(root.join(directory)).expect("workspace directory") {
+            let entry = entry.expect("directory entry");
+            let mut sources = Vec::new();
+            collect(&entry.path().join("src"), &mut sources);
+            for (path, source) in sources {
+                let rel = path
+                    .strip_prefix(&root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let code = non_test_code_only(&source);
+                for needle in forbidden {
+                    if needle == "CmdDloader" && rel == "crates/arkforge-artifact/src/pac.rs" {
+                        // UNI-U12 unknown text names the Windows vendor binary as unverified.
+                        continue;
+                    }
+                    assert!(
+                        !code.contains(needle),
+                        "{rel} references retired vendor surface {needle:?} in non-test code"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn no_production_source_publishes_production_verified() {
+    // AFD-0004: hardware campaigns never auto-publish ProductionVerified, and
+    // the production registry remains empty until an explicit hardware decision.
+    let root = repo_root();
+    let allowed_definition_or_codec_files = [
+        "crates/arkforge-core/src/authority.rs",
+        "crates/arkforge-core/src/identity.rs",
+        "crates/arkforge-engine/src/plan_codec.rs",
+        "cmd/arkforged/src/service/parts/materialize.rs",
+    ];
+    for directory in ["crates", "cmd"] {
+        for entry in std::fs::read_dir(root.join(directory)).expect("workspace directory") {
+            let entry = entry.expect("directory entry");
+            let mut sources = Vec::new();
+            collect(&entry.path().join("src"), &mut sources);
+            for (path, source) in sources {
+                let rel = path
+                    .strip_prefix(&root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if allowed_definition_or_codec_files.contains(&rel.as_str()) {
+                    continue;
+                }
+                let code = strip_string_literals(&non_test_code_only(&source));
+                assert!(
+                    !code.contains("ProductionVerified"),
+                    "{rel} constructs or references ProductionVerified in non-test code"
+                );
+            }
+        }
+    }
+}
+
+fn strip_string_literals(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    let mut in_string = false;
+    while let Some(ch) = chars.next() {
+        if in_string {
+            if ch == '\\' {
+                let _ = chars.next();
+            } else if ch == '"' {
+                in_string = false;
+            }
+        } else if ch == '"' {
+            in_string = true;
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn standalone_and_arkdeck_authority_namespaces_are_disjoint() {
+    // Standalone CLI authority and ArkDeck authority must never share a
+    // namespace or take over each other's paired daemon.
+    let standalone = std::fs::read_to_string(
+        repo_root().join("crates/arkforge-standalone/src/authority_support.rs"),
+    )
+    .expect("standalone authority_support.rs");
+    assert!(
+        standalone.contains("const AUTHORITY_NAMESPACE: &str = \"arkforge.cli\";"),
+        "standalone authority must stay in its own arkforge.cli namespace"
+    );
+    assert!(
+        !non_test_code_only(&standalone).contains("\"arkdeck\""),
+        "standalone authority must not use the arkdeck namespace"
+    );
+}
+
+#[test]
+fn gitignore_covers_hack_pycache() {
+    let gitignore =
+        std::fs::read_to_string(repo_root().join(".gitignore")).expect(".gitignore exists");
+    assert!(
+        gitignore
+            .lines()
+            .any(|line| line.trim() == "/hack/__pycache__/"),
+        ".gitignore must ignore /hack/__pycache__/ so Python preboot tests leave a clean worktree"
+    );
+}
+
+#[test]
+fn all_in_repo_markdown_relative_links_resolve() {
+    let root = repo_root();
+    let mut md_files = Vec::new();
+    collect_markdown(&root, &mut md_files);
+    let mut broken = Vec::new();
+
+    for file in md_files {
+        let Ok(content) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let parent = file.parent().unwrap_or(&root);
+        let mut in_fence = false;
+        for (index, line) in content.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            for target in markdown_link_targets(line) {
+                if target.starts_with("http://")
+                    || target.starts_with("https://")
+                    || target.starts_with("mailto:")
+                    || target.starts_with('#')
+                {
+                    continue;
+                }
+                let path_part = target.split('#').next().unwrap_or("");
+                if path_part.is_empty() {
+                    continue;
+                }
+                let normalized = normalize_lexical(parent.join(path_part));
+                if !normalized.starts_with(&root) {
+                    // Cross-repo sibling reference (e.g. ../../ArkDeck/...).
+                    continue;
+                }
+                if !normalized.exists() {
+                    let rel = file.strip_prefix(&root).unwrap_or(&file);
+                    broken.push(format!(
+                        "{}:{}: broken link `{target}`",
+                        rel.display(),
+                        index + 1
+                    ));
+                }
+            }
+        }
+    }
+
+    assert!(
+        broken.is_empty(),
+        "broken in-repo markdown links:\n{}",
+        broken.join("\n")
+    );
+}
+
+fn collect_markdown(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if matches!(
+                path.file_name().and_then(|n| n.to_str()),
+                Some(".git" | "target" | ".build" | ".swiftpm")
+            ) {
+                continue;
+            }
+            collect_markdown(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
+            out.push(path);
+        }
+    }
+}
+
+fn markdown_link_targets(line: &str) -> Vec<&str> {
+    let mut targets = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b']' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+            let start = i + 2;
+            let mut end = start;
+            let mut depth = 1usize;
+            while end < bytes.len() && depth > 0 {
+                match bytes[end] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                if depth > 0 {
+                    end += 1;
+                }
+            }
+            if depth == 0 {
+                let raw = line[start..end].trim();
+                let target = raw.split_whitespace().next().unwrap_or("");
+                if !target.is_empty() {
+                    targets.push(target);
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    targets
+}
+
+fn normalize_lexical(path: PathBuf) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other),
+        }
+    }
+    normalized
 }
 
 #[test]

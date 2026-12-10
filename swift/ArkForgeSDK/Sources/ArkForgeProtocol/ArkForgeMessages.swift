@@ -104,6 +104,16 @@ public struct ArkForgeHello: Sendable {
   public static let protocolMajor: UInt32 = 1
   public static let protocolMinor: UInt32 = 0
 
+  /// Matches `arkforge_ipc::contract::handshake_refusal`: returns `nil` for any
+  /// minor on the same major, or the exact major-mismatch refusal string.
+  public static func handshakeRefusal(peerMajor: UInt32, peerMinor: UInt32 = 0) -> String? {
+    _ = peerMinor
+    guard peerMajor == protocolMajor else {
+      return "protocol major \(peerMajor) is not compatible with \(protocolMajor)"
+    }
+    return nil
+  }
+
   public let sessionKind: ArkForgeSessionKind
 
   public init(sessionKind: ArkForgeSessionKind) {

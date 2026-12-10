@@ -46,7 +46,7 @@ argv strings the caller can run.
 status: normative
 tests: []
 
-There is no `--yes`, `--force` or equivalent. `flash apply` MUST require the
+There is no `--yes`, `--force` or equivalent. `apply` MUST require the
 exact plan id, the plan SHA-256 and the complete acknowledgement token set the
 `plan` step returned; a missing or unexpected acknowledgement is
 `ACKNOWLEDGEMENT_REQUIRED` / `UNEXPECTED_ACKNOWLEDGEMENT`.
@@ -63,8 +63,8 @@ since the observation refuses before any mutation (`DEVICE_NOT_FOUND`,
 status: normative
 tests: []
 
-`doctor`, `device list/show/probe/wait`, `artifact inspect/list/show`, `flash
-assess/plan/verify`, `job list/show/watch`, `rescue list/inspect/read` MUST NOT send
+`status`, `device list/wait`, `artifact list/show`, `flash plan/verify`,
+`job list/show`, `watch`, `rescue list/inspect/read` MUST NOT send
 any mutating or destructive action; `artifact import` mutates only the host
 store (`host_store_mutated`, `device_accessed: false`).
 
@@ -96,8 +96,8 @@ requests, raw LBA writes, shells or vendor argv.
 status: normative
 tests: []
 
-`job watch --format jsonl` emits events in `sequence` order and accepts a
-`--from-sequence`; the final record is `{"record": "terminal", ...}` with the
+`watch --output jsonl` emits events in `sequence` order and accepts an
+`--after-sequence` cursor; the final record is `{"record": "terminal", ...}` with the
 job summary.
 
 ### AF-CLI-010 — bounded verification of a completed job
