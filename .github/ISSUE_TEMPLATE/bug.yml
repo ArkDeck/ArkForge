@@ -40,8 +40,7 @@ body:
       label: Host
       options:
         - macOS
-        - Windows x64
-        - Linux (no native USB)
+        - Linux (unsupported host)
         - Other
     validations:
       required: true

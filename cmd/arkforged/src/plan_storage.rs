@@ -12,13 +12,6 @@ fn failure(error: impl std::fmt::Display) -> EngineError {
 
 fn require_plain(path: &Path, directory: bool) -> Result<(), EngineError> {
     let metadata = fs::symlink_metadata(path).map_err(failure)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Err(failure("private plan storage refuses reparse points"));
-        }
-    }
     if metadata.file_type().is_symlink()
         || (directory && !metadata.is_dir())
         || (!directory && !metadata.is_file())

@@ -6,9 +6,9 @@ pub(super) const READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// `status` and `stop` are answered at once by a supervisor that is serving.
 /// The bound is for the one that is not: `run` publishes a connectable
 /// endpoint at `bind` and only reaches `serve` after pairing and the daemon
-/// handshake, and on Windows that pipe connects perfectly well in the interim.
-/// Without a bound the caller waits there forever, and `READY_TIMEOUT` cannot
-/// help because it is only consulted between calls, never inside one.
+/// handshake. Without a bound the caller waits there forever, and
+/// `READY_TIMEOUT` cannot help because it is only consulted between calls,
+/// never inside one.
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) fn request_read_timeout(verb: &str) -> Duration {

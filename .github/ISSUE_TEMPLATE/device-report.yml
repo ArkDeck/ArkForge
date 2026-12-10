@@ -53,7 +53,7 @@ body:
     attributes:
       label: Host
       description: OS, architecture, and whether the daemon was the packaged binary or a local build.
-      placeholder: Windows x64, packaged arkforged
+      placeholder: macOS arm64, packaged arkforged
     validations:
       required: true
   - type: textarea

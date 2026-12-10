@@ -330,8 +330,8 @@ pub(super) fn status_decode(error: impl std::fmt::Display) -> StandaloneError {
 }
 
 /// Creates the per-user runtime root and applies the host owner-only boundary.
-/// Offline artifact import uses this before the daemon exists so Windows CAS
-/// children inherit the same protected DACL.
+/// Offline artifact import uses this before the daemon exists so the runtime
+/// storage inherits owner-only permissions.
 pub fn prepare_storage(runtime_dir: &Path) -> Result<(), StandaloneError> {
     std::fs::create_dir_all(runtime_dir)
         .map_err(|error| internal("create the runtime directory", error))?;

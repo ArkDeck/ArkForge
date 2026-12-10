@@ -4,7 +4,7 @@ status: informative
 Disagreements found while extracting the spec from `docs/architecture.md` and
 the Rust reference implementation. A row beginning with **RESOLVED** records
 the decision and regression coverage. All issues identified in this extraction
-are resolved in `1.0.0-draft.4`; future disagreements must be added as new rows
+are resolved in `1.0.0-draft.5`; future disagreements must be added as new rows
 before the draft can claim complete traceability again.
 
 | id | area | description | where found |
@@ -37,3 +37,4 @@ before the draft can claim complete traceability again.
 | SI-026 | VER/CLI | **Proposed pre-mount acceptance path, AF-VER-009.** An explicitly authorized temporary pinned ramdisk measures userdata before stock init. An independent verification record and a separate original-ramdisk-only plan preserve historical skips and Core overlap/no-replay constraints. | `docs/archive/openspec/chg-userdata-preboot-verification/`; `crates/arkforge-artifact/src/preboot.rs` |
 
 | SI-027 | VER/REC | **Proposed consumer authority port, AF-VER-010 / AF-REC-011.** Existing standalone verification/restoration cannot authorize ArkDeck jobs. The adapter now exposes typed orchestration over Runtime-owned ports; ArkDeck durable source, exact read port and single-use capability integration remain required before enabling operations. No IPC or existing fixture bytes change. | `docs/spec/ports/authority-maintenance.md`; `crates/arkforge-arkdeck-adapter/tests/maintenance.rs` |
+| SI-028 | CLI/PORT | **RESOLVED in 1.0.0-draft.5.** Windows support, packaging, CI, and the Windows legacy topology migration were removed; ArkForge now supports macOS only. `AF-CLI-001` and `AF-CONF-CLI-002` publish `availability.platforms` as `["macos"]`. Historical evidence and earlier rows remain preserved as history. | `docs/spec/requirements/cli.md`, `cmd/arkforge-cli/src/help/parts/functions.rs`, AF-CONF-CLI-002 |

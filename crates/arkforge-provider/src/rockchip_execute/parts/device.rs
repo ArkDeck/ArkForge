@@ -355,8 +355,7 @@ impl StagedFileFingerprint {
                 changed_nanoseconds: metadata.ctime_nsec(),
             })
         }
-        #[cfg(windows)]
-        #[allow(clippy::permissions_set_readonly_false)]
+        #[cfg(not(unix))]
         {
             Ok(Self {
                 size_bytes: metadata.len(),

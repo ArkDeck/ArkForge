@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 ///
 /// Generous next to the work — starting a supervisor and a daemon — and tiny
 /// next to the workflow ceiling, which is the point: a wedged autostart should
-/// fail this test with a reason, not consume the whole Windows job.
+/// fail this test with a reason, not consume the whole CI job.
 const COMMAND_BUDGET: Duration = Duration::from_secs(90);
 
 /// Runs one CLI command under [`COMMAND_BUDGET`], reporting *which* wait failed.
@@ -20,8 +20,8 @@ const COMMAND_BUDGET: Duration = Duration::from_secs(90);
 /// pipes to close, and when it hangs it never says which. The two mean very
 /// different things once a command starts a background service. A process that
 /// never exits is stuck in its own work; a process that exited while its pipes
-/// stay open has left a child holding the inherited write end, which on Windows
-/// outlives it by default. Naming the difference is the whole value here.
+/// stay open has left a child holding the inherited write end. Naming the
+/// difference is the whole value here.
 fn output_within(command: &mut Command, label: &str) -> Output {
     let mut child = command
         .stdin(Stdio::null())
@@ -306,11 +306,7 @@ fn auto_start_is_opt_out_and_disclosed() {
     let sibling = Path::new(env!("CARGO_BIN_EXE_arkforge"))
         .parent()
         .unwrap()
-        .join(if cfg!(windows) {
-            "arkforged.exe"
-        } else {
-            "arkforged"
-        });
+        .join("arkforged");
     if !sibling.exists() {
         eprintln!("skipping the live half: {} is not built", sibling.display());
         return;

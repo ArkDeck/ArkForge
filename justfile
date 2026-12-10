@@ -4,8 +4,7 @@
 # .github/workflows/rust.yml. `just` is a local convenience. It is not a
 # runtime dependency, and the workspace Cargo manifests do not depend on it.
 #
-# `ci` matches the macOS Rust workflow. Windows packaging guards stay in
-# .github/workflows/windows.yml and are not part of this recipe.
+# `ci` matches the macOS Rust workflow in .github/workflows/rust.yml.
 
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 

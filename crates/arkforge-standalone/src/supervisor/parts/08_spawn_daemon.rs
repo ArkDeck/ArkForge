@@ -72,53 +72,28 @@ pub(super) fn validate_tool_bindings(options: &DaemonOptions) -> Result<(), Stan
     }
     if options.require_release_signing {
         let daemon = sibling_daemon()?;
-        #[cfg(windows)]
-        {
-            verify_windows_signature(&daemon, "mechanics daemon")?;
-            if let Some(hdc) = &options.hdc {
-                verify_windows_signature(hdc, "HDC executable")?;
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            let signed = arkforged::packaging::read_file(&daemon).map_err(|error| {
-                StandaloneError::new(
-                    "RELEASE_SIGNING_REQUIRED",
-                    format!("Cannot inspect the mechanics daemon signing contract: {error}"),
-                    3,
-                    false,
-                )
-            })?;
-            let violations = signed.violations(arkforged::packaging::ContractMode::Release);
-            if !violations.is_empty() {
-                return Err(StandaloneError::new(
-                    "RELEASE_SIGNING_REQUIRED",
-                    format!(
-                        "The mechanics daemon has {} release-signing contract violation(s).",
-                        violations.len()
-                    ),
-                    3,
-                    false,
-                ));
-            }
+        let signed = arkforged::packaging::read_file(&daemon).map_err(|error| {
+            StandaloneError::new(
+                "RELEASE_SIGNING_REQUIRED",
+                format!("Cannot inspect the mechanics daemon signing contract: {error}"),
+                3,
+                false,
+            )
+        })?;
+        let violations = signed.violations(arkforged::packaging::ContractMode::Release);
+        if !violations.is_empty() {
+            return Err(StandaloneError::new(
+                "RELEASE_SIGNING_REQUIRED",
+                format!(
+                    "The mechanics daemon has {} release-signing contract violation(s).",
+                    violations.len()
+                ),
+                3,
+                false,
+            ));
         }
     }
     Ok(())
-}
-
-#[cfg(windows)]
-pub(super) fn verify_windows_signature(path: &Path, role: &str) -> Result<(), StandaloneError> {
-    arkforge_platform::verify_trusted_signature(path).map_err(|error| {
-        StandaloneError::new(
-            "RELEASE_SIGNING_REQUIRED",
-            format!(
-                "Windows does not trust the selected {role} {}: {error}",
-                path.display()
-            ),
-            3,
-            false,
-        )
-    })
 }
 
 pub(super) fn sibling_daemon() -> Result<PathBuf, StandaloneError> {

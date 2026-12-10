@@ -3,7 +3,6 @@
 简体中文 · [English](README.md)
 
 [![Rust](https://github.com/ArkDeck/ArkForge/actions/workflows/rust.yml/badge.svg)](https://github.com/ArkDeck/ArkForge/actions/workflows/rust.yml)
-[![Windows](https://github.com/ArkDeck/ArkForge/actions/workflows/windows.yml/badge.svg)](https://github.com/ArkDeck/ArkForge/actions/workflows/windows.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 ArkForge 是一个开源、设备无关的固件操作平台。它把固件解析、设备识别、刷写协议、
@@ -35,7 +34,7 @@ ArkForge 仍在开发中，目前处于**硬件准入阶段**。没有打过 tag
 ## 环境要求
 
 - 通过 [`rust-toolchain.toml`](rust-toolchain.toml) 跟随 Rust stable；最低支持 Rust 1.100.1 / Edition 2024
-- 宿主为 macOS 或 Windows x64。Linux 没有原生 USB 后端，不是受支持的宿主
+- 仅支持 macOS 宿主（通过 IOKit 提供原生 USB）。不支持 Linux 与 Windows 宿主
 - Swift 6.0 及以上，仅 Swift SDK（`swift test`）需要
 - Python 3，仅 [`hack/`](hack/) 中的 preboot 与启动循环恢复脚本需要
 - [`just`](https://github.com/casey/just)（可选），用于根目录 [`justfile`](justfile) 中的快捷命令
@@ -181,18 +180,15 @@ cargo test --workspace --all-targets
 | `just fmt` | `cargo fmt --all`（就地格式化） |
 | `just ci` | [`rust.yml`](.github/workflows/rust.yml) 中的宿主检查：格式检查、preboot 脚本测试、clippy、workspace 测试和 `swift test` |
 
-Windows 打包守卫仍在 [`windows.yml`](.github/workflows/windows.yml)。`just` 只是开发便利，
-不是运行时依赖。
+`just` 只是开发便利，不是运行时依赖。
 
 ### 持续集成
 
 | Workflow | 触发 | 宿主 | 运行内容 |
 | --- | --- | --- | --- |
 | [`rust.yml`](.github/workflows/rust.yml) | push、pull request | `macos-latest` | `cargo fmt`、clippy `-D warnings`、`cargo test --workspace --all-targets`、Swift SDK、preboot 脚本 |
-| [`windows.yml`](.github/workflows/windows.yml) | push、pull request | `windows-latest` | 同一套 Rust 检查，加上 Windows 打包脚本解析和无硬件验收守卫。workspace 测试在 Windows 上编译 `platform_windows.rs` / `windows_topology.rs`，并跑 USB transcript replay（含 `golden_transcript_parity`） |
 | [`fuzz.yml`](.github/workflows/fuzz.yml) | push、pull request | `ubuntu-latest` | 对 [`fuzz/`](fuzz/) 中每个 target 做限时的 `cargo-fuzz` 冒烟 |
 | [`fuzz-nightly.yml`](.github/workflows/fuzz-nightly.yml) | 每晚、手动 | `ubuntu-latest` | 每个 target 更长时间的 libFuzzer 运行 |
-| [`windows-acceptance.yml`](.github/workflows/windows-acceptance.yml) | 仅手动 | 带 DAYU200 的自托管 Windows x64 | 真机验收；不是 pull request 的门 |
 
 每次 `cargo test` 也会运行带种子的解析器变异测试
 （[`crates/arkforge-artifact/tests/parser_fuzz.rs`](crates/arkforge-artifact/tests/parser_fuzz.rs)）。
@@ -209,7 +205,7 @@ fuzz 范围、语料和「拒绝必须是 typed error」的约定写在 [`fuzz/R
 | [`api/`](api/) | 协议定义 |
 | [`fuzz/`](fuzz/) | 独立的 `cargo-fuzz` 工作区 |
 | [`test/`](test/) | USB transcript fixture |
-| [`packaging/`](packaging/) | macOS 与 Windows 打包脚本 |
+| [`packaging/`](packaging/) | macOS 打包脚本与 entitlements |
 | [`hack/`](hack/) | preboot 固件准备与启动循环恢复脚本 |
 | [`docs/`](docs/) | 规范、架构、决定记录、证据与归档 |
 
@@ -219,7 +215,6 @@ fuzz 范围、语料和「拒绝必须是 typed error」的约定写在 [`fuzz/R
 - [架构与安全边界](docs/architecture.md)
 - [真机与验收证据](docs/evidence/)及[证据账本](docs/evidence/ledger.md)
 - [架构决定记录](docs/decisions/)
-- [Windows x64 打包与验收](packaging/windows/README.md)
 - [ArkDeck 消费契约与版本钉扎](docs/arkdeck-contract.md)
 - [DAYU200 启动循环恢复](docs/boot-loop-restoration.md)
 - [Agent-native CLI 设计](docs/archive/openspec/chg-agent-native-cli/proposal.md)与

@@ -914,10 +914,6 @@ fn default_runtime_dir() -> Result<PathBuf, CliError> {
             .join("Application Support")
             .join("ArkForge"));
     }
-    #[cfg(target_os = "windows")]
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        return Ok(PathBuf::from(local_app_data).join("ArkForge"));
-    }
     #[cfg(not(target_os = "macos"))]
     {
         if let Some(state) = std::env::var_os("XDG_STATE_HOME") {
@@ -1701,13 +1697,7 @@ mod tests {
             return "org.openharmony.dayu200@1.0.0".into();
         }
         if word.contains("file") || word.contains("mach-o") || word.contains("absolute-path") {
-            // A fixture rooted at `/` stands in for a binding on macOS and for a
-            // refusal on Windows, so the stand-in follows the host too.
-            return if cfg!(target_os = "windows") {
-                r"C:\arkforge-fixture".into()
-            } else {
-                "/tmp/arkforge-fixture".into()
-            };
+            return "/tmp/arkforge-fixture".into();
         }
         match word {
             "<artifact-id>" => "0".repeat(64),

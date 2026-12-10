@@ -1,6 +1,6 @@
 # ArkForge Specification v1
 
-> 状态：`1.0.0-draft.4`（2026-08-24）。本目录是 ArkForge 的**语言无关规范正本**。
+> 状态：`1.0.0-draft.5`（2026-12-10）。本目录是 ArkForge 的**语言无关规范正本**。
 > Rust、Zig、C++、Swift 都只是这份规范的实现；Rust 工作区是第一个参考实现，
 > 也是生成 conformance fixture 的 oracle，但**Rust 代码不是规范**。
 >
@@ -133,7 +133,7 @@ each `case.json`.
 
 - ArkDeck-side policy (RuntimeCapability, operation catalog, lane ownership):
   `docs/architecture.md` §3, §7, §14.6.
-- macOS code signing / Windows Authenticode and installer packaging: platform
+- macOS code signing and packaging: platform
   release engineering, `docs/decisions/AFD-0003-*.md`, `packaging/`.
 - Hardware evidence and maturity publication: `docs/evidence/`, AFD-0004.
 - The choice to vendor SHA-256/CBOR/DEFLATE in Rust (AFD-0001) is a *Rust

@@ -3,7 +3,6 @@
 [简体中文](README.zh-CN.md) · English
 
 [![Rust](https://github.com/ArkDeck/ArkForge/actions/workflows/rust.yml/badge.svg)](https://github.com/ArkDeck/ArkForge/actions/workflows/rust.yml)
-[![Windows](https://github.com/ArkDeck/ArkForge/actions/workflows/windows.yml/badge.svg)](https://github.com/ArkDeck/ArkForge/actions/workflows/windows.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 ArkForge is an open, device-neutral firmware operations platform. It brings artifact parsing,
@@ -40,7 +39,7 @@ safety gates, and never publishes production support automatically. See the
 
 - Rust stable via [`rust-toolchain.toml`](rust-toolchain.toml); the minimum supported Rust version
   is 1.100.1, with Edition 2024
-- macOS or Windows x64 as the host. Linux has no native USB backend and is not a supported host
+- macOS as the supported host (native USB via IOKit). Linux and Windows are not supported hosts
 - Swift 6.0 or newer, only for the Swift SDK (`swift test`)
 - Python 3, only for the preboot and boot-loop scripts in [`hack/`](hack/)
 - [`just`](https://github.com/casey/just) (optional) for the shortcuts in the root [`justfile`](justfile)
@@ -200,18 +199,15 @@ The root [`justfile`](justfile) wraps those commands:
 | `just fmt` | `cargo fmt --all` (formats in place) |
 | `just ci` | the host checks from [`rust.yml`](.github/workflows/rust.yml): format check, preboot script tests, clippy, workspace tests, and `swift test` |
 
-Windows packaging guards stay in [`windows.yml`](.github/workflows/windows.yml). `just` is a
-developer convenience, not a runtime dependency.
+`just` is a developer convenience, not a runtime dependency.
 
 ### Continuous integration
 
 | Workflow | Trigger | Host | What runs |
 | --- | --- | --- | --- |
 | [`rust.yml`](.github/workflows/rust.yml) | push, pull request | `macos-latest` | `cargo fmt`, clippy `-D warnings`, `cargo test --workspace --all-targets`, the Swift SDK, and the preboot scripts |
-| [`windows.yml`](.github/workflows/windows.yml) | push, pull request | `windows-latest` | The same Rust checks, plus Windows packaging parse and no-hardware acceptance guards. The workspace tests compile `platform_windows.rs` / `windows_topology.rs` and run USB transcript replay, including `golden_transcript_parity` |
 | [`fuzz.yml`](.github/workflows/fuzz.yml) | push, pull request | `ubuntu-latest` | A time-boxed `cargo-fuzz` smoke of every target in [`fuzz/`](fuzz/) |
 | [`fuzz-nightly.yml`](.github/workflows/fuzz-nightly.yml) | nightly, manual | `ubuntu-latest` | A longer libFuzzer run per target |
-| [`windows-acceptance.yml`](.github/workflows/windows-acceptance.yml) | manual only | self-hosted Windows x64 with a DAYU200 | Hardware acceptance; not a pull request gate |
 
 Seeded parser mutations also run in every `cargo test`
 ([`crates/arkforge-artifact/tests/parser_fuzz.rs`](crates/arkforge-artifact/tests/parser_fuzz.rs)).
@@ -229,7 +225,7 @@ Fuzz scope, corpus, and the rule that every rejection is a typed error are in
 | [`api/`](api/) | Protocol definitions |
 | [`fuzz/`](fuzz/) | Separate `cargo-fuzz` workspace |
 | [`test/`](test/) | USB transcript fixtures |
-| [`packaging/`](packaging/) | macOS and Windows packaging scripts |
+| [`packaging/`](packaging/) | macOS packaging scripts and entitlements |
 | [`hack/`](hack/) | Preboot firmware preparation and boot-loop restoration scripts |
 | [`docs/`](docs/) | Specification, architecture, decisions, evidence, and the archive |
 
@@ -240,7 +236,6 @@ Fuzz scope, corpus, and the rule that every rejection is a typed error are in
 - [Architecture and safety boundaries](docs/architecture.md)
 - [Hardware and acceptance evidence](docs/evidence/) and the [evidence ledger](docs/evidence/ledger.md)
 - [Architecture decision records](docs/decisions/)
-- [Windows x64 packaging and acceptance](packaging/windows/README.md)
 - [ArkDeck consumer contract and version pin](docs/arkdeck-contract.md)
 - [DAYU200 boot-loop restoration](docs/boot-loop-restoration.md)
 - [Agent-native CLI design](docs/archive/openspec/chg-agent-native-cli/proposal.md) and

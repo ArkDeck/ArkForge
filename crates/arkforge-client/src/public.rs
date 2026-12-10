@@ -16,10 +16,9 @@ use std::time::Duration;
 
 /// How long the public handshake waits for the daemon's first word.
 ///
-/// Connecting proves a pipe exists, not that anyone is serving it: a Windows
-/// `bind` publishes a connectable instance before `serve` accepts. This bounds
-/// only the handshake — a session that has been acknowledged goes back to
-/// waiting as long as the work takes.
+/// Connecting proves a socket exists, not that anyone is serving it yet. This
+/// bounds only the handshake — a session that has been acknowledged goes back
+/// to waiting as long as the work takes.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -33,8 +33,6 @@ fn the_local_channel_round_trips_bytes() {
     let endpoint = LocalEndpoint::for_runtime(&root.0, LocalChannel::Public);
     let mut listener = LocalListener::bind(&endpoint).unwrap();
     // A successful bind must publish the endpoint before accept is called.
-    // This order makes the Windows named-pipe listener contract deterministic
-    // instead of depending on which side wins a thread-scheduling race.
     let mut client = LocalStream::connect(&endpoint).unwrap();
     let mut server = listener.accept().unwrap();
     let server = std::thread::spawn(move || {
@@ -42,8 +40,6 @@ fn the_local_channel_round_trips_bytes() {
         server.read_exact(&mut request).unwrap();
         assert_eq!(&request, b"ping");
         server.write_all(b"pong").unwrap();
-        // A Windows server-side FlushFileBuffers waits for the client to read
-        // buffered bytes, so keep the two connected ends concurrent.
         server.flush().unwrap();
     });
     client.write_all(b"ping").unwrap();
@@ -98,8 +94,8 @@ fn an_unserved_endpoint_read_times_out() {
     let root = TempRoot::new("wait");
     let endpoint = LocalEndpoint::for_runtime(&root.0, LocalChannel::Supervisor);
     // Bound and deliberately never accepted. This is the exact window the
-    // supervisor occupies between `bind` and `serve`, and connecting into it
-    // succeeds on both hosts — the endpoint is published, nobody is answering.
+    // supervisor occupies between `bind` and `serve`, where connecting
+    // succeeds because the socket is published even though nobody is answering.
     let _listener = LocalListener::bind(&endpoint).unwrap();
     let mut client = LocalStream::connect(&endpoint).unwrap();
     client
@@ -111,8 +107,6 @@ fn an_unserved_endpoint_read_times_out() {
     let error = client
         .read(&mut byte)
         .expect_err("a read with nobody serving must not succeed");
-    // Unix reports the expired socket timeout as `WouldBlock`; Windows reports
-    // the expired deadline as `TimedOut`. Either is the bound doing its job.
     assert!(
         matches!(
             error.kind(),

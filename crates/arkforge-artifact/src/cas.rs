@@ -536,9 +536,8 @@ fn set_private_permissions(path: &Path, mode: u32) -> Result<(), CasError> {
 
 #[cfg(not(unix))]
 fn set_private_permissions(path: &Path, mode: u32) -> Result<(), CasError> {
-    // The platform owner creates the store beneath a protected, inheritable
-    // Windows DACL. This neutral crate additionally preserves the sealed-file
-    // invariant with the host read-only attribute.
+    // Preserve the sealed-file invariant with the host read-only attribute on
+    // non-Unix platforms.
     let mut permissions = fs::metadata(path)?.permissions();
     permissions.set_readonly(mode & 0o200 == 0);
     fs::set_permissions(path, permissions)?;

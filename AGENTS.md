@@ -74,8 +74,6 @@ cargo test --workspace --all-targets
   Rust crate；Swift package manifest 不在 SDK 子目录。
 - 规范或编码变更运行 `cargo test -p arkforge-conformance`。仅在预期更新 fixture 时运行
   `cargo run -p arkforge-conformance -- generate`，并审阅生成 diff。
-- Windows 与打包验证按 `.github/workflows/windows.yml` 和 `packaging/windows/README.md`
-  执行；本机 macOS 通过不能证明 Windows 行为或硬件支持。
 - 环境阻塞时保留具体错误，完成其余检查，明确未验证范围；不把环境问题报成通过。
   交付前检查 `git diff --check` 和实际 diff。
 
