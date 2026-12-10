@@ -32,8 +32,7 @@ ArkForge 侧的刷写机制**完整且在真机上验证到写入前的最后一
 引用签发函数（`the_daemon_never_mints_a_permit`）。
 
 2026-08-15 已定：**ArkDeck 做 authority**，即 architecture.md 22 节 AF-V2 的原意。
-ArkForge 这侧要交的东西已经全部交付，提案在
-[docs/archive/openspec/chg-arkdeck-arkforge-authority](../archive/openspec/chg-arkdeck-arkforge-authority/proposal.md)。
+ArkForge 这侧要交的东西已经全部交付（历史提案 `chg-arkdeck-arkforge-authority`，见 git 历史）。
 
 ---
 
@@ -53,7 +52,7 @@ ArkForge 这侧要交的东西已经全部交付，提案在
 | generic UI | ⛔ | ArkDeck 仓 |
 | compatibility alias | ⛔ | 换实现之后另开 change |
 | legacy decoder | ⛔ | 同上 |
-| arkforged signing/entitlement/packaging 契约 | ✅ | [AFD-0003](../decisions/AFD-0003-arkforged-signing-packaging.md);`cmd/arkforged/src/packaging.rs`、`packaging/macos/`。两个二进制 entitlement 字典皆空并在绑定前强制(AD-007 的留白已对齐);release 签名形状由 `--require-release-signing` 强制。**公证未做过**——nested code 随容器公证，属 ArkDeck 侧 |
+| arkforged signing/entitlement/packaging 契约 | ✅ | AFD-0003;`cmd/arkforged/src/packaging.rs`、`packaging/macos/`。两个二进制 entitlement 字典皆空并在绑定前强制(AD-007 的留白已对齐);release 签名形状由 `--require-release-signing` 强制。**公证未做过**——nested code 随容器公证，属 ArkDeck 侧 |
 
 ### 2.1 durable engine
 

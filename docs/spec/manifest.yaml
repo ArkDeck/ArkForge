@@ -7,18 +7,9 @@ schema: arkforge.spec-manifest/v1
 version: 1.0.0-draft.6
 date: 2026-12-10
 reference_implementation: rust workspace at this commit (not normative)
-precedence: [conformance/v1, model and state-machines and errors, requirements, docs/architecture.md, reference implementation]
+precedence: [conformance/v1, model and state-machines and errors, requirements, reference implementation]
 
 files:
-  - path: README.md
-    status: normative
-    role: entry point, precedence, porting order
-  - path: AUTHORING.md
-    status: informative
-  - path: glossary.md
-    status: informative
-  - path: ISSUES.md
-    status: informative
   - path: requirements/digest.md
     status: normative
     areas: [DIG]
@@ -58,8 +49,6 @@ files:
   - path: requirements/cli.md
     status: draft
     areas: [CLI]
-  - path: model/README.md
-    status: informative
   - path: model/digest-bodies.cddl
     status: mixed
     note: rules marked [fixture] are normative, the rest draft
@@ -72,10 +61,6 @@ files:
     status: draft
   - path: model/transcript.schema.json
     status: draft
-  - path: model/transcript.md
-    status: draft
-  - path: state-machines/README.md
-    status: informative
   - path: state-machines/job.yaml
     status: mixed
     note: legal edges normative; daemon journal mapping and restart policy draft
@@ -83,34 +68,8 @@ files:
     status: normative
   - path: state-machines/permit.yaml
     status: normative
-  - path: ports/README.md
-    status: informative
-  - path: ports/durability.md
-    status: normative
-  - path: ports/clock.md
-    status: normative
-  - path: ports/filesystem.md
-    status: draft
-  - path: ports/usb.md
-    status: draft
-  - path: ports/transport-identity.md
-    status: draft
-  - path: ports/device-control.md
-    status: draft
-  - path: ports/authority-maintenance.md
-    status: draft
-    role: consumer-owned verification and original-ramdisk restoration port
-  - path: ports/standalone-verification.md
-    status: draft
-  - path: ports/ipc-framing.md
-    status: draft
   - path: errors/registry.yaml
     status: draft
-  - path: conformance/README.md
-    status: informative
-  - path: conformance/GROWTH.md
-    status: informative
-    role: size guidance for new conformance fixtures
   - path: conformance/v1/manifest.json
     status: normative
     note: generated; lists every fixture file with its SHA-256

@@ -28,12 +28,12 @@ not treat it as a one-click flasher.
 
 | Device | Capabilities | Status |
 | --- | --- | --- |
-| **DAYU200** (RK3568 / RockUSB) | Firmware inspection, device observation, complete nine-partition overwrite, per-partition verification, durable recovery, and native RockUSB rescue | Native mechanics have completed multiple full-device hardware runs. The standalone CLI authority and rescue paths still need their own controlled hardware acceptance and maintainer review. Ledger (2026-08-19): [AF-V1](docs/archive/TASKS.md#af-v1), [AF-V2](docs/archive/TASKS.md#af-v2), [NRU](docs/archive/TASKS.md#nru) |
+| **DAYU200** (RK3568 / RockUSB) | Firmware inspection, device observation, complete nine-partition overwrite, per-partition verification, durable recovery, and native RockUSB rescue | Native mechanics have completed multiple full-device hardware runs. The standalone CLI authority and rescue paths still need their own controlled hardware acceptance and maintainer review. See [AF-V2 acceptance](docs/evidence/AF-V2-acceptance.md) and [evidence ledger](docs/evidence/ledger.md) |
 | **DAYU600** (uis7885 / PAC) | PAC structure observation, profile candidates, and non-executable PlanAssessment | Research and assessment only. None of the 18 execution evidence gates currently pass, so no flashing entry point is available |
 
 `--hardware-campaign` opens a named, controlled acceptance run. It is not `--force`, never bypasses
 safety gates, and never publishes production support automatically. See the
-[evidence ledger](docs/evidence/ledger.md) for current details. The stage ledger is archived at [docs/archive/TASKS.md](docs/archive/TASKS.md).
+[evidence ledger](docs/evidence/ledger.md) for current details.
 
 ## Requirements
 
@@ -45,8 +45,8 @@ safety gates, and never publishes production support automatically. See the
 - [`just`](https://github.com/casey/just) (optional) for the shortcuts in the root [`justfile`](justfile)
 
 The runtime workspace has no third-party crates. SHA-256, deterministic CBOR, DEFLATE, tar, and the
-Protobuf wire codec are implemented in the repository and checked against published test vectors.
-See [AFD-0001](docs/decisions/AFD-0001-zero-dependency-core.md) for the rationale.
+Protobuf wire codec are implemented in the repository and checked against published test vectors
+(enforced by `architecture_guard`).
 
 ## Build
 
@@ -134,8 +134,7 @@ means partial verification with skips, and 7 means a verification failure. Origi
 job receipts remain unchanged.
 
 If a temporary acceptance ramdisk leaves the board in a boot loop after the
-original job confirmed its final reboot, use the
-[boot-loop restoration script](docs/boot-loop-restoration.md). It checks the
+original job confirmed its final reboot, use [`hack/restore-boot-loop.py`](hack/restore-boot-loop.py). It checks the
 same board's Normal and Loader identity, submits one restoration through the
 runtime, and verifies the full hash. Without USB enumeration, the board still
 has to be put into Loader mode by hand.
@@ -211,8 +210,7 @@ The root [`justfile`](justfile) wraps those commands:
 
 Seeded parser mutations also run in every `cargo test`
 ([`crates/arkforge-artifact/tests/parser_fuzz.rs`](crates/arkforge-artifact/tests/parser_fuzz.rs)).
-Fuzz scope, corpus, and the rule that every rejection is a typed error are in
-[`fuzz/README.md`](fuzz/README.md).
+Fuzz targets live under [`fuzz/`](fuzz/).
 
 ## Repository layout
 
@@ -227,25 +225,19 @@ Fuzz scope, corpus, and the rule that every rejection is a typed error are in
 | [`test/`](test/) | USB transcript fixtures |
 | [`packaging/`](packaging/) | macOS packaging scripts and entitlements |
 | [`hack/`](hack/) | Preboot firmware preparation and boot-loop restoration scripts |
-| [`docs/`](docs/) | Specification, architecture, decisions, evidence, and the archive |
+| [`docs/`](docs/) | Specification, evidence, and consumer contract |
 
 ## Documentation
 
-- [Normative, language-neutral specification](docs/spec/README.md) — state machines, digest models,
-  port contracts, stable errors, and conformance fixtures
-- [Architecture and safety boundaries](docs/architecture.md)
+- [Normative, language-neutral specification](docs/spec/manifest.yaml) — state machines, digest models,
+  stable errors, requirements, and conformance fixtures
 - [Hardware and acceptance evidence](docs/evidence/) and the [evidence ledger](docs/evidence/ledger.md)
-- [Architecture decision records](docs/decisions/)
 - [ArkDeck consumer contract and version pin](docs/arkdeck-contract.md)
-- [DAYU200 boot-loop restoration](docs/boot-loop-restoration.md)
-- [Agent-native CLI design](docs/archive/openspec/chg-agent-native-cli/proposal.md) and
-  [CLI acceptance matrix](docs/archive/openspec/chg-agent-native-cli/verification.md) (archived change drafts)
 - [Changelog](CHANGELOG.md)
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) first. [AGENTS.md](AGENTS.md) defines the agent and
-maintainer boundary. Community expectations are in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+[AGENTS.md](AGENTS.md) defines the agent and maintainer boundary. Community expectations are in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## Security
 
