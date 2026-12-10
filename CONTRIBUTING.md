@@ -30,7 +30,7 @@ Community documents in this repository are English.
 ## Set up
 
 The toolchain is pinned by `rust-toolchain.toml` (Rust stable, minimum
-1.99.0, Edition 2024). Supported CI hosts are macOS and Windows x64. Linux
+1.100.1, Edition 2024). Supported CI hosts are macOS and Windows x64. Linux
 has no native USB backend.
 
 ```bash

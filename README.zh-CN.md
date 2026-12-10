@@ -34,7 +34,7 @@ ArkForge 仍在开发中，目前处于**硬件准入阶段**。没有打过 tag
 
 ## 环境要求
 
-- 通过 [`rust-toolchain.toml`](rust-toolchain.toml) 跟随 Rust stable；最低支持 Rust 1.99.1 / Edition 2024
+- 通过 [`rust-toolchain.toml`](rust-toolchain.toml) 跟随 Rust stable；最低支持 Rust 1.100.1 / Edition 2024
 - 宿主为 macOS 或 Windows x64。Linux 没有原生 USB 后端，不是受支持的宿主
 - Swift 6.0 及以上，仅 Swift SDK（`swift test`）需要
 - Python 3，仅 [`hack/`](hack/) 中的 preboot 与启动循环恢复脚本需要
