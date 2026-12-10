@@ -24,12 +24,11 @@ ArkForge 仍在开发中，目前处于**硬件准入阶段**。没有打过 tag
 
 | 设备 | 能力 | 状态 |
 | --- | --- | --- |
-| **DAYU200**（RK3568 / RockUSB） | 固件检查、设备观察、九分区完整覆写、逐分区验证、任务恢复、原生 RockUSB 救援 | 原生执行层已完成多次真机全量刷写；独立 CLI 授权链路与救援链路仍需各自的受控真机验收和维护者审核。台账（2026-08-19）：[AF-V1](docs/archive/TASKS.md#af-v1)、[AF-V2](docs/archive/TASKS.md#af-v2)、[NRU](docs/archive/TASKS.md#nru) |
+| **DAYU200**（RK3568 / RockUSB） | 固件检查、设备观察、九分区完整覆写、逐分区验证、任务恢复、原生 RockUSB 救援 | 原生执行层已完成多次真机全量刷写；独立 CLI 授权链路与救援链路仍需各自的受控真机验收和维护者审核。见[AF-V2 验收](docs/evidence/AF-V2-acceptance.md)与[证据账本](docs/evidence/ledger.md) |
 | **DAYU600**（uis7885 / PAC） | PAC 结构观察、Profile 候选、不可执行的 PlanAssessment | 仅研究与计划评估；18 条执行证据门当前 0 条通过，不提供刷写入口 |
 
 `--hardware-campaign` 只用于具名、受控的硬件验收。它不是 `--force`，不会跳过安全门，
-也不会自动发布生产支持。当前细节见[证据账本](docs/evidence/ledger.md)。阶段台账已归档到
-[docs/archive/TASKS.md](docs/archive/TASKS.md)。
+也不会自动发布生产支持。当前细节见[证据账本](docs/evidence/ledger.md)。
 
 ## 环境要求
 
@@ -40,8 +39,7 @@ ArkForge 仍在开发中，目前处于**硬件准入阶段**。没有打过 tag
 - [`just`](https://github.com/casey/just)（可选），用于根目录 [`justfile`](justfile) 中的快捷命令
 
 运行时工作区没有第三方 crate。SHA-256、deterministic CBOR、DEFLATE、tar 和 Protobuf wire
-codec 均在仓内实现，并使用公开测试向量验证。设计理由见
-[AFD-0001](docs/decisions/AFD-0001-zero-dependency-core.md)。
+codec 均在仓内实现，并使用公开测试向量验证（由 `architecture_guard` 强制检查）。
 
 ## 构建
 
@@ -123,7 +121,7 @@ Runtime 从原封存计划读取范围和 SHA-256，检查当前分区映射与�
 原 Job 的历史收据不会改变。
 
 临时验收 ramdisk 导致开发板陷入重启循环、且原任务已确认完成最后一次重启时，可使用
-[启动循环恢复脚本](docs/boot-loop-restoration.md)。它核对同一块开发板的 Normal/Loader 身份，
+[`hack/restore-boot-loop.py`](hack/restore-boot-loop.py)。它核对同一块开发板的 Normal/Loader 身份，
 通过 Runtime 单次提交恢复并做完整哈希验证；没有 USB 枚举时，仍需手动让开发板进入 Loader 模式。
 
 不要猜参数或复用历史命令。当前二进制可以输出完整的人类帮助、稳定 JSON 契约和 shell
@@ -191,8 +189,8 @@ cargo test --workspace --all-targets
 | [`fuzz-nightly.yml`](.github/workflows/fuzz-nightly.yml) | 每晚、手动 | `ubuntu-latest` | 每个 target 更长时间的 libFuzzer 运行 |
 
 每次 `cargo test` 也会运行带种子的解析器变异测试
-（[`crates/arkforge-artifact/tests/parser_fuzz.rs`](crates/arkforge-artifact/tests/parser_fuzz.rs)）。
-fuzz 范围、语料和「拒绝必须是 typed error」的约定写在 [`fuzz/README.md`](fuzz/README.md)。
+（[`crates/arkforge-artifact/tests/parser_fuzz.rs`](crates/arkforge-artifact/tests/parser_fuzz.rs)）；
+libFuzzer 目标位于 [`fuzz/`](fuzz/)。
 
 ## 仓库结构
 
@@ -207,24 +205,18 @@ fuzz 范围、语料和「拒绝必须是 typed error」的约定写在 [`fuzz/R
 | [`test/`](test/) | USB transcript fixture |
 | [`packaging/`](packaging/) | macOS 打包脚本与 entitlements |
 | [`hack/`](hack/) | preboot 固件准备与启动循环恢复脚本 |
-| [`docs/`](docs/) | 规范、架构、决定记录、证据与归档 |
+| [`docs/`](docs/) | 规范、证据与消费契约 |
 
 ## 文档
 
-- [语言无关规范正本](docs/spec/README.md) — 状态机、摘要模型、端口契约、错误码与 conformance fixtures
-- [架构与安全边界](docs/architecture.md)
+- [语言无关规范正本](docs/spec/manifest.yaml) — 状态机、摘要模型、错误码、需求与 conformance fixtures
 - [真机与验收证据](docs/evidence/)及[证据账本](docs/evidence/ledger.md)
-- [架构决定记录](docs/decisions/)
 - [ArkDeck 消费契约与版本钉扎](docs/arkdeck-contract.md)
-- [DAYU200 启动循环恢复](docs/boot-loop-restoration.md)
-- [Agent-native CLI 设计](docs/archive/openspec/chg-agent-native-cli/proposal.md)与
-  [CLI 验收矩阵](docs/archive/openspec/chg-agent-native-cli/verification.md)（已归档的 change 草案）
 - [变更记录](CHANGELOG.md)
 
 ## 参与贡献
 
-先读 [CONTRIBUTING.md](CONTRIBUTING.md)。[AGENTS.md](AGENTS.md) 规定了 Agent 与维护者的边界。
-社区规范见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+[AGENTS.md](AGENTS.md) 规定了 Agent 与维护者的边界。社区规范见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
 ## 安全
 

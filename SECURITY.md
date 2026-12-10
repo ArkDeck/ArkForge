@@ -44,7 +44,7 @@ labels, not release tags. See [docs/arkdeck-contract.md](docs/arkdeck-contract.m
   unauthorized write look acknowledged
 - Replay of an outcome-unknown write, or a rescue path that silently falls
   back to a normal flash
-- Authentication or signing bypass in the daemon, IPC handshake, or Windows
+- Authentication or signing bypass in the daemon, IPC handshake, or macOS
   package
 - Path traversal, symlink escape, or another flaw that reads or writes outside
   the intended store
