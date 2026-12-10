@@ -7,8 +7,10 @@
 //! This module owns only that pure byte protocol. Claiming USB and moving bytes
 //! are separate concerns.
 
+use arkforge_artifact::inflate::Crc32;
 use arkforge_artifact::manifest::{GrammarBranch, PartitionEntryFact, PartitionTableFact};
 use core::fmt;
+use std::collections::BTreeSet;
 
 pub const LOGICAL_BLOCK_BYTES: usize = 512;
 /// One native RockUSB command transfers 8 MiB. The wire field permits a `u16`
@@ -93,7 +95,7 @@ impl<'a> RockUsbProtocol<'a> {
         self.io
             .read_exact(&mut csw)
             .map_err(RockUsbProtocolError::Transport)?;
-        validate_csw(&csw, tag)?;
+        validate_csw(&csw, tag, true)?;
         let sectors = u32::from_le_bytes(bytes[0..4].try_into().expect("four bytes"));
         if sectors == 0 {
             return Err(RockUsbProtocolError::MalformedResponse(
@@ -126,15 +128,21 @@ impl<'a> RockUsbProtocol<'a> {
             .checked_mul(LOGICAL_BLOCK_BYTES as u64)
             .and_then(|count| usize::try_from(count).ok())
             .ok_or(RockUsbProtocolError::TransferTooLarge { sectors })?;
-        let mut all = Vec::with_capacity(byte_count);
+        let mut all = vec![0u8; byte_count];
         let mut position = begin_sector;
         let mut remaining = sectors;
+        let mut byte_offset = 0usize;
         while remaining > 0 {
             let chunk = remaining.min(ROCKUSB_TRANSFER_CHUNK_SECTORS as u64) as u16;
             let transfer_bytes = chunk as usize * LOGICAL_BLOCK_BYTES;
-            let bytes =
-                self.execute_in(READ_LBA, position as u32, chunk, transfer_bytes as u32, 10)?;
-            all.extend_from_slice(&bytes);
+            self.execute_in_into(
+                READ_LBA,
+                position as u32,
+                chunk,
+                &mut all[byte_offset..byte_offset + transfer_bytes],
+                10,
+            )?;
+            byte_offset += transfer_bytes;
             position += chunk as u64;
             remaining -= chunk as u64;
         }
@@ -216,6 +224,23 @@ impl<'a> RockUsbProtocol<'a> {
         transfer_bytes: u32,
         command_length: u8,
     ) -> Result<Vec<u8>, RockUsbProtocolError> {
+        let mut data = vec![0u8; transfer_bytes as usize];
+        self.execute_in_into(opcode, address, sectors, &mut data, command_length)?;
+        Ok(data)
+    }
+
+    fn execute_in_into(
+        &mut self,
+        opcode: u8,
+        address: u32,
+        sectors: u16,
+        data: &mut [u8],
+        command_length: u8,
+    ) -> Result<(), RockUsbProtocolError> {
+        let transfer_bytes =
+            u32::try_from(data.len()).map_err(|_| RockUsbProtocolError::TransferTooLarge {
+                sectors: sectors as u64,
+            })?;
         let tag = self.next_tag;
         self.next_tag = self.next_tag.wrapping_add(1);
         let cbw = command_block(
@@ -230,18 +255,16 @@ impl<'a> RockUsbProtocol<'a> {
         self.io
             .write_all(&cbw)
             .map_err(RockUsbProtocolError::Transport)?;
-        let mut data = vec![0u8; transfer_bytes as usize];
         if !data.is_empty() {
             self.io
-                .read_exact(&mut data)
+                .read_exact(data)
                 .map_err(RockUsbProtocolError::Transport)?;
         }
         let mut csw = [0u8; CSW_BYTES];
         self.io
             .read_exact(&mut csw)
             .map_err(RockUsbProtocolError::Transport)?;
-        validate_csw(&csw, tag)?;
-        Ok(data)
+        validate_csw(&csw, tag, false)
     }
 
     fn execute_out(
@@ -279,7 +302,7 @@ impl<'a> RockUsbProtocol<'a> {
         self.io
             .read_exact(&mut csw)
             .map_err(RockUsbProtocolError::Transport)?;
-        validate_csw(&csw, tag)
+        validate_csw(&csw, tag, false)
     }
 }
 
@@ -322,7 +345,11 @@ fn validate_sector_range(begin_sector: u64, sectors: u64) -> Result<(), RockUsbP
     Ok(())
 }
 
-fn validate_csw(bytes: &[u8; CSW_BYTES], expected_tag: u32) -> Result<(), RockUsbProtocolError> {
+fn validate_csw(
+    bytes: &[u8; CSW_BYTES],
+    expected_tag: u32,
+    allow_residue: bool,
+) -> Result<(), RockUsbProtocolError> {
     if bytes[0..4] != CSW_SIGNATURE {
         return Err(RockUsbProtocolError::CswSignature(
             bytes[0..4].try_into().unwrap(),
@@ -335,10 +362,11 @@ fn validate_csw(bytes: &[u8; CSW_BYTES], expected_tag: u32) -> Result<(), RockUs
             observed: tag,
         });
     }
-    if bytes[12] != 0 {
+    let residue = u32::from_le_bytes(bytes[8..12].try_into().expect("four bytes"));
+    if bytes[12] != 0 || (!allow_residue && residue != 0) {
         return Err(RockUsbProtocolError::CommandFailed {
             status: bytes[12],
-            residue: u32::from_le_bytes(bytes[8..12].try_into().expect("four bytes")),
+            residue,
         });
     }
     Ok(())
@@ -404,7 +432,8 @@ fn parse_partition_entries(
         )));
     }
     let entry_size = header.entry_size as usize;
-    let mut rows: Vec<(u32, u64, String)> = Vec::new();
+    let mut rows: Vec<(u32, u64, u64, String)> = Vec::new();
+    let mut seen_names: BTreeSet<String> = BTreeSet::new();
     for index in 0..header.entry_count as usize {
         let start = index * entry_size;
         let entry = &bytes[start..start + entry_size];
@@ -437,14 +466,19 @@ fn parse_partition_entries(
                 "entry {index} has an empty name"
             )));
         }
-        if let Some((_, previous, _)) = rows.last()
-            && first_lba <= *previous
-        {
+        if !seen_names.insert(name.clone()) {
             return Err(RockUsbProtocolError::MalformedGpt(format!(
-                "entry {index} begins at {first_lba}, not after {previous}"
+                "entry {index} repeats partition name {name:?}"
             )));
         }
-        rows.push((index as u32, first_lba, name));
+        if let Some((_, previous_first, previous_last, _)) = rows.last()
+            && first_lba <= *previous_last
+        {
+            return Err(RockUsbProtocolError::MalformedGpt(format!(
+                "entry {index} begins at {first_lba}, overlapping previous range {previous_first}..={previous_last}"
+            )));
+        }
+        rows.push((index as u32, first_lba, last_lba, name));
     }
     if rows.is_empty() {
         return Err(RockUsbProtocolError::MalformedGpt(
@@ -452,10 +486,10 @@ fn parse_partition_entries(
         ));
     }
     let mut entries = Vec::with_capacity(rows.len());
-    for (position, (index, offset, name)) in rows.iter().enumerate() {
+    for (position, (index, offset, _, name)) in rows.iter().enumerate() {
         let size_sectors = rows
             .get(position + 1)
-            .map(|(_, next_offset, _)| next_offset - offset);
+            .map(|(_, next_offset, _, _)| next_offset - offset);
         entries.push(PartitionEntryFact {
             index: *index,
             name: name.clone(),
@@ -496,15 +530,9 @@ fn ceil_div(numerator: usize, denominator: usize) -> usize {
 
 /// IEEE CRC-32 used by GPT headers and entry arrays.
 fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for byte in bytes {
-        crc ^= *byte as u32;
-        for _ in 0..8 {
-            let mask = 0u32.wrapping_sub(crc & 1);
-            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-        }
-    }
-    !crc
+    let mut crc = Crc32::new();
+    crc.update(bytes);
+    crc.finalize()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

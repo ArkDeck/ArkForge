@@ -42,7 +42,7 @@ states:
   - id: dispatching
     terminal: false
     permits_external_dispatch: false
-    cancel: immediate-if-not-handed-to-dispatcher-else-queued
+    cancel: queued-to-safe-boundary
   - id: receiptDurable
     terminal: false
     permits_external_dispatch: false
@@ -165,14 +165,8 @@ transitions:
     external_effect: happened
     exercised_by_daemon: true
     source: cmd/arkforged/src/jobs.rs complete_dispatch, submit_control_receipt
-  - id: AF-ENG-T-013
-    from: dispatching
-    to: cancelledSafe
-    trigger: cancelJob while the dispatch is queued and has not been handed to a dispatcher
-    journal_before: [cancellationRequested (durable), outcomeClassified(outcome=cancelledSafe) (durable)]
-    external_effect: none
-    exercised_by_daemon: true
-    source: cmd/arkforged/src/jobs.rs cancel
+  # AF-ENG-T-013 (dispatching -> cancelledSafe) withdrawn: once externalDispatchStarted
+  # is durable, cancellation must queue and settle through receiptDurable -> checkpointed.
   - id: AF-ENG-T-014
     from: dispatching
     to: outcomeUnknown
@@ -294,15 +288,19 @@ transitions:
     trigger: observations prove confirmedNotExecuted or confirmedPartial
     journal_before: [readOnlyObservationRecorded (buffered), recoveryAssessmentPublished (durable), outcomeClassified(outcome=confirmedFailed) (durable)]
     exercised_by_daemon: true
-  - id: AF-ENG-T-030
+  # AF-ENG-T-030 (reconciling -> outcomeUnknown) withdrawn to eliminate non-progress
+  # cycles from outcomeUnknown; inconclusive reconciliation now concludes in recoveryAssessable.
+  - id: AF-ENG-T-031
     from: reconciling
-    to: outcomeUnknown
+    to: recoveryAssessable
     trigger: observations are empty, indeterminate, or do not cover the complete terminal scope
-    journal_before: [readOnlyObservationRecorded (buffered), recoveryAssessmentPublished (durable), outcomeClassified(outcome=outcomeUnknown) (durable)]
+    journal_before: [readOnlyObservationRecorded (buffered), recoveryAssessmentPublished (durable), outcomeClassified(outcome=recoveryAssessable) (durable)]
+    external_effect: none
     exercised_by_daemon: true
+    source: cmd/arkforged/src/jobs/parts/registry_reconcile.rs complete_reconcile
 
 # Every (from, to) pair not listed above is illegal and must be refused with
-# ILLEGAL_TRANSITION. 29 edges; fixture AF-CONF-STATEMACHINE-001.
+# ILLEGAL_TRANSITION. 27 edges; fixture AF-CONF-STATEMACHINE-001.
 
 permit_consumption:
   # The typed order. Each stage consumes the previous by value in the reference
@@ -342,5 +340,5 @@ restart:
   apis_after_restart:
     cancel: already-terminal or outcome-unknown
     reconcile: allowed (read-only, answers from the journal)
-    planSupersedingRecovery: allowed for outcomeUnknown
+    planSupersedingRecovery: allowed for outcomeUnknown and recoveryAssessable
     watch: replays only canonically validated durable receipt events, retaining their cursor, followed by the durable classification

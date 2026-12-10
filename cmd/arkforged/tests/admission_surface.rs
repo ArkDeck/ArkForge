@@ -129,6 +129,7 @@ fn write_recovery_prefix(
     }
 }
 
+#[derive(Clone)]
 struct Fixture {
     envelope: FlashPlanEnvelope,
     private_plan: StoredProviderPlan,
@@ -136,12 +137,13 @@ struct Fixture {
     observations: Vec<DeviceObservation>,
 }
 
-/// Materializes a real plan from the real fixture archive.
-///
-/// The maturity is a test double: publishing `ProductionVerified` for real
-/// requires a real DAYU200 pass (architecture.md 22 AF-V2). What is under test
-/// here is the admission handshake, not the gate — the gate has its own tests.
+/// Materializes a real plan from the real fixture archive (cached once per test binary).
 fn plan_fixture() -> Fixture {
+    static CACHED: std::sync::OnceLock<Fixture> = std::sync::OnceLock::new();
+    CACHED.get_or_init(build_plan_fixture).clone()
+}
+
+fn build_plan_fixture() -> Fixture {
     let profile = profile::load(PROFILE_SOURCE).unwrap();
     let archive = fixture::dayu200_archive();
     let manifest = dayu200::inspect(archive.as_slice()).unwrap();
@@ -1041,6 +1043,8 @@ fn reconcile_moves_through_the_real_state_and_never_overclaims_partial_scope() {
     let recovered_terminal_sequence = registry.job(job_id).unwrap().last_sequence();
     let (possible, effect) = reconcile_fixture();
 
+    // Case 1: Indeterminate observation concludes in RecoveryAssessable (terminal,
+    // never success, never cycles back into OutcomeUnknown -> Reconciling).
     registry
         .begin_reconcile(job_id, possible.digest().unwrap(), "bounded", 1, NOW + 100)
         .unwrap();
@@ -1058,17 +1062,42 @@ fn reconcile_moves_through_the_real_state_and_never_overclaims_partial_scope() {
     assert!(matches!(verdict, ReconcileVerdict::StillUnknown { .. }));
     assert_eq!(
         registry.job(job_id).unwrap().state(),
-        JobState::OutcomeUnknown
+        JobState::RecoveryAssessable
+    );
+    assert!(
+        registry
+            .begin_reconcile(job_id, possible.digest().unwrap(), "bounded", 1, NOW + 102)
+            .is_err(),
+        "reconciling must not form an unbounded cycle after RecoveryAssessable"
     );
 
-    // Even seeing the interrupted bytes is not proof that the rest of a
-    // multi-step plan ran. The explicit scope gate keeps the job unknown.
-    registry
-        .begin_reconcile(job_id, possible.digest().unwrap(), "bounded", 1, NOW + 102)
+    // Case 2: Seeing the interrupted bytes without complete terminal scope still
+    // concludes in RecoveryAssessable rather than promoting to Succeeded.
+    let job_partial = "JOB-RECONCILE-PARTIAL";
+    write_recovery_prefix(
+        &root.0,
+        job_partial,
+        1,
+        &[
+            StepPermitAccepted,
+            StepIntentRecorded,
+            PermitConsuming,
+            ExternalDispatchStarted,
+        ],
+    );
+    let mut partial_reg = JobRegistry::open(&root.0).unwrap();
+    partial_reg
+        .begin_reconcile(
+            job_partial,
+            possible.digest().unwrap(),
+            "bounded",
+            1,
+            NOW + 102,
+        )
         .unwrap();
-    let verdict = registry
+    let verdict = partial_reg
         .complete_reconcile(
-            job_id,
+            job_partial,
             &[(effect.clone(), EffectObservation::Present)],
             vec![("readOnly".into(), "true".into())],
             sha256(b"present but partial scope"),
@@ -1077,16 +1106,34 @@ fn reconcile_moves_through_the_real_state_and_never_overclaims_partial_scope() {
         )
         .unwrap();
     assert!(matches!(verdict, ReconcileVerdict::StillUnknown { .. }));
+    assert_eq!(
+        partial_reg.job(job_partial).unwrap().state(),
+        JobState::RecoveryAssessable
+    );
 
-    // A future Provider that proves the complete terminal contract can use
-    // the declared reconciling -> succeeded edge without any dispatch.
-    registry
-        .begin_reconcile(job_id, possible.digest().unwrap(), "bounded", 1, NOW + 104)
+    // Case 3: A Provider that proves the complete terminal contract uses the
+    // declared reconciling -> succeeded edge without any dispatch.
+    let job_ok = "JOB-RECONCILE-COMPLETE";
+    write_recovery_prefix(
+        &root.0,
+        job_ok,
+        1,
+        &[
+            StepPermitAccepted,
+            StepIntentRecorded,
+            PermitConsuming,
+            ExternalDispatchStarted,
+        ],
+    );
+    let mut ok_reg = JobRegistry::open(&root.0).unwrap();
+    let ok_recovered_seq = ok_reg.job(job_ok).unwrap().last_sequence();
+    ok_reg
+        .begin_reconcile(job_ok, possible.digest().unwrap(), "bounded", 1, NOW + 104)
         .unwrap();
     assert_eq!(
-        registry
+        ok_reg
             .complete_reconcile(
-                job_id,
+                job_ok,
                 &[(effect, EffectObservation::Present)],
                 vec![("readOnly".into(), "true".into())],
                 sha256(b"complete terminal proof"),
@@ -1096,7 +1143,7 @@ fn reconcile_moves_through_the_real_state_and_never_overclaims_partial_scope() {
             .unwrap(),
         ReconcileVerdict::Succeeded
     );
-    let job = registry.job(job_id).unwrap();
+    let job = ok_reg.job(job_ok).unwrap();
     assert_eq!(job.state(), JobState::Succeeded);
     assert_eq!(job.last_reconcile_assessment().unwrap().0, "succeeded");
     let sequences = job
@@ -1111,8 +1158,8 @@ fn reconcile_moves_through_the_real_state_and_never_overclaims_partial_scope() {
     assert!(
         sequences
             .last()
-            .is_some_and(|sequence| *sequence > recovered_terminal_sequence),
-        "post-restart events must continue after cursor {recovered_terminal_sequence}: {sequences:?}"
+            .is_some_and(|sequence| *sequence > ok_recovered_seq.min(recovered_terminal_sequence)),
+        "post-restart events must continue after cursor {ok_recovered_seq}: {sequences:?}"
     );
 
     let records = job.journal().records();

@@ -4,13 +4,12 @@
 //! the schema so the contract is complete, but this build answers those calls
 //! with `STATUS_UNAVAILABLE` and never needs to decode their bodies.
 
-use crate::wire::{self, Reader, WireError, decode_enum};
+use crate::wire::{self, Reader, WireError};
 use crate::{Api, SessionKind, Status};
 use arkforge_core::digest::{
     CanonicalCbor, CborError, CborValue, Domain, Sha256Digest, decode_canonical, digest_canonical,
 };
 use arkforge_core::ids::OpaqueId;
-use std::collections::BTreeMap;
 
 #[path = "parts/jobs.rs"]
 mod jobs;

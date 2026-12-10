@@ -186,13 +186,12 @@ impl Service {
     /// Looked up through the job rather than taken from the caller: a
     /// submission that could name its own plan could answer one job's
     /// admission with another job's permit.
-    pub(super) fn stored_plan_for_job(&self, job_id: &str) -> Option<StoredPlan> {
+    pub(super) fn stored_plan_for_job(&self, job_id: &str) -> Option<std::sync::Arc<StoredPlan>> {
         let job = self.jobs.job(job_id)?;
         let plan_id = PlanId::new(job.plan_id()).ok()?;
         self.engine
             .plans()
-            .get(&plan_id, job.plan_digest())
+            .get_arc(&plan_id, job.plan_digest())
             .ok()
-            .cloned()
     }
 }

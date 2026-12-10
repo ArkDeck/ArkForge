@@ -44,7 +44,7 @@
         "state": "dispatching",
         "terminal": false,
         "permitsExternalDispatch": false,
-        "successors": ["receiptDurable", "cancelledSafe", "outcomeUnknown"]
+        "successors": ["receiptDurable", "outcomeUnknown"]
       },
       {
         "state": "receiptDurable",
@@ -98,7 +98,7 @@
         "state": "reconciling",
         "terminal": false,
         "permitsExternalDispatch": false,
-        "successors": ["succeeded", "confirmedFailed", "outcomeUnknown"]
+        "successors": ["succeeded", "confirmedFailed", "recoveryAssessable"]
       },
       {
         "state": "recoveryAssessable",
@@ -107,7 +107,7 @@
         "successors": []
       }
     ],
-    "edgeCount": 28,
+    "edgeCount": 27,
     "edges": [
       ["planned", "awaitingStart"],
       ["awaitingStart", "preflight"],
@@ -118,7 +118,6 @@
       ["stepIntentDurable", "dispatching"],
       ["stepIntentDurable", "outcomeUnknown"],
       ["dispatching", "receiptDurable"],
-      ["dispatching", "cancelledSafe"],
       ["dispatching", "outcomeUnknown"],
       ["receiptDurable", "checkpointed"],
       ["receiptDurable", "outcomeUnknown"],
@@ -136,7 +135,7 @@
       ["outcomeUnknown", "recoveryAssessable"],
       ["reconciling", "succeeded"],
       ["reconciling", "confirmedFailed"],
-      ["reconciling", "outcomeUnknown"]
+      ["reconciling", "recoveryAssessable"]
     ],
     "onlyDispatchingState": "stepIntentDurable"
   },

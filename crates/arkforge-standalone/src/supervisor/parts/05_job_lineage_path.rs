@@ -1,20 +1,31 @@
 use super::*;
+use arkforge_ipc::proto_codec;
+use arkforge_platform::{atomic_write_owner_only, create_new_owner_only, ensure_owner_dir};
+
+proto_codec!(ActiveTargetLineage {
+    1: plan_id => string,
+    2: current_device_id => string,
+    3: current_stable_identity_sha256 => bytes,
+    4: topology_sha256 => string,
+    5: revision => u64,
+});
+
+proto_codec!(AuthorityPlanRecord {
+    1: plan => req_msg(ExecutablePlan),
+    2: binding_id => string,
+    3: stable_identity_sha256 => bytes,
+    4: device_id => string,
+    5: profile_id => string,
+    6: supersedes_job_id => string,
+    7: topology_sha256 => string,
+    8: toolchain_id => string,
+});
 
 pub(super) fn job_lineage_path(runtime_dir: &Path, job_id: &str) -> PathBuf {
     runtime_dir
         .join("authority")
         .join("jobs")
         .join(format!("{}.binding", sha256(job_id.as_bytes())))
-}
-
-pub(super) fn encode_job_lineage(lineage: &ActiveTargetLineage) -> Vec<u8> {
-    let mut out = Vec::new();
-    wire::write_string(&mut out, 1, &lineage.plan_id);
-    wire::write_string(&mut out, 2, &lineage.current_device_id);
-    wire::write_bytes(&mut out, 3, &lineage.current_stable_identity_sha256);
-    wire::write_string(&mut out, 4, &lineage.topology_sha256);
-    wire::write_uint64(&mut out, 5, lineage.revision);
-    out
 }
 
 pub(super) fn persist_job_lineage(
@@ -24,11 +35,7 @@ pub(super) fn persist_job_lineage(
 ) -> Result<(), StandaloneError> {
     let path = job_lineage_path(runtime_dir, job_id);
     let root = path.parent().expect("job lineage path has parent");
-    std::fs::create_dir_all(root)
-        .map_err(|error| internal("create the authority job journal", error))?;
-    protect_path(root, true)
-        .map_err(|error| internal("protect the authority job journal", error))?;
-    let encoded = encode_job_lineage(lineage);
+    ensure_owner_dir(root).map_err(|e| internal("prepare the authority job journal", e))?;
     if path.exists() {
         let existing = load_job_lineage(runtime_dir, job_id)?;
         if existing.revision > lineage.revision {
@@ -51,24 +58,8 @@ pub(super) fn persist_job_lineage(
             ));
         }
     }
-    let temporary = root.join(format!(
-        ".{}.{}.{}.tmp",
-        sha256(job_id.as_bytes()),
-        lineage.revision,
-        std::process::id(),
-    ));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(|error| internal("create a target-lineage transaction", error))?;
-    protect_path(&temporary, false)
-        .map_err(|error| internal("protect a target-lineage transaction", error))?;
-    file.write_all(&encoded)
-        .and_then(|_| file.sync_all())
-        .map_err(|error| internal("commit target-lineage bytes", error))?;
-    replace_file(&temporary, &path)
-        .map_err(|error| internal("publish target-lineage revision", error))
+    atomic_write_owner_only(&path, &lineage.encode())
+        .map_err(|e| internal("publish target-lineage revision", e))
 }
 
 pub(super) fn load_job_lineage(
@@ -76,31 +67,8 @@ pub(super) fn load_job_lineage(
     job_id: &str,
 ) -> Result<ActiveTargetLineage, StandaloneError> {
     let encoded = std::fs::read(job_lineage_path(runtime_dir, job_id))
-        .map_err(|error| internal("read the authority job lineage", error))?;
-    let mut lineage = ActiveTargetLineage {
-        plan_id: String::new(),
-        current_device_id: String::new(),
-        current_stable_identity_sha256: Vec::new(),
-        topology_sha256: String::new(),
-        revision: 0,
-    };
-    let mut reader = wire::Reader::new(&encoded);
-    while let Some((field, value)) = reader
-        .next_field()
-        .map_err(|error| internal("decode the authority job lineage", error))?
-    {
-        match field {
-            1 => lineage.plan_id = value.as_str(1).map_err(status_decode)?.to_string(),
-            2 => lineage.current_device_id = value.as_str(2).map_err(status_decode)?.to_string(),
-            3 => {
-                lineage.current_stable_identity_sha256 =
-                    value.as_bytes().map_err(status_decode)?.to_vec()
-            }
-            4 => lineage.topology_sha256 = value.as_str(4).map_err(status_decode)?.to_string(),
-            5 => lineage.revision = value.as_u64().map_err(status_decode)?,
-            _ => {}
-        }
-    }
+        .map_err(|e| internal("read the authority job lineage", e))?;
+    let lineage = ActiveTargetLineage::decode(&encoded).map_err(status_decode)?;
     if lineage.plan_id.is_empty()
         || lineage.current_device_id.is_empty()
         || lineage.current_stable_identity_sha256.len() != 32
@@ -118,16 +86,7 @@ pub(super) fn load_job_lineage(
 }
 
 pub(super) fn encode_authority_plan(record: &AuthorityPlanRecord) -> Vec<u8> {
-    let mut out = Vec::new();
-    wire::write_message(&mut out, 1, &record.plan.encode());
-    wire::write_string(&mut out, 2, &record.binding_id);
-    wire::write_bytes(&mut out, 3, &record.stable_identity_sha256);
-    wire::write_string(&mut out, 4, &record.device_id);
-    wire::write_string(&mut out, 5, &record.profile_id);
-    wire::write_string(&mut out, 6, &record.supersedes_job_id);
-    wire::write_string(&mut out, 7, &record.topology_sha256);
-    wire::write_string(&mut out, 8, &record.toolchain_id);
-    out
+    record.encode()
 }
 
 pub(super) fn persist_authority_plan(
@@ -136,14 +95,11 @@ pub(super) fn persist_authority_plan(
 ) -> Result<(), StandaloneError> {
     let path = authority_plan_path(runtime_dir, &record.plan.plan_id);
     let root = path.parent().expect("plan path has parent");
-    std::fs::create_dir_all(root)
-        .map_err(|error| internal("create the authority plan journal", error))?;
-    protect_path(root, true)
-        .map_err(|error| internal("protect the authority plan journal", error))?;
-    let encoded = encode_authority_plan(record);
+    ensure_owner_dir(root).map_err(|e| internal("prepare the authority plan journal", e))?;
+    let encoded = record.encode();
     if path.exists() {
-        let existing = std::fs::read(&path)
-            .map_err(|error| internal("read the authority plan journal", error))?;
+        let existing =
+            std::fs::read(&path).map_err(|e| internal("read the authority plan journal", e))?;
         if existing != encoded {
             return Err(StandaloneError::new(
                 "PLAN_STATE_CONFLICT",
@@ -157,16 +113,8 @@ pub(super) fn persist_authority_plan(
         }
         return Ok(());
     }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|error| internal("create the authority plan journal", error))?;
-    protect_path(&path, false)
-        .map_err(|error| internal("protect the authority plan journal", error))?;
-    file.write_all(&encoded)
-        .and_then(|_| file.sync_all())
-        .map_err(|error| internal("commit the authority plan journal", error))
+    create_new_owner_only(&path, &encoded)
+        .map_err(|e| internal("commit the authority plan journal", e))
 }
 
 pub(super) fn load_authority_plan(
@@ -185,46 +133,7 @@ pub(super) fn load_authority_plan(
             false,
         )
     })?;
-    let mut plan = None;
-    let mut binding_id = String::new();
-    let mut stable_identity_sha256 = Vec::new();
-    let mut device_id = String::new();
-    let mut profile_id = String::new();
-    let mut supersedes_job_id = String::new();
-    let mut topology_sha256 = String::new();
-    let mut toolchain_id = String::new();
-    let mut reader = wire::Reader::new(&encoded);
-    while let Some((field, value)) = reader
-        .next_field()
-        .map_err(|error| internal("decode the authority plan journal", error))?
-    {
-        match field {
-            1 => {
-                plan = Some(
-                    ExecutablePlan::decode(value.as_bytes().map_err(status_decode)?)
-                        .map_err(status_decode)?,
-                )
-            }
-            2 => binding_id = value.as_str(2).map_err(status_decode)?.to_string(),
-            3 => stable_identity_sha256 = value.as_bytes().map_err(status_decode)?.to_vec(),
-            4 => device_id = value.as_str(4).map_err(status_decode)?.to_string(),
-            5 => profile_id = value.as_str(5).map_err(status_decode)?.to_string(),
-            6 => supersedes_job_id = value.as_str(6).map_err(status_decode)?.to_string(),
-            7 => topology_sha256 = value.as_str(7).map_err(status_decode)?.to_string(),
-            8 => toolchain_id = value.as_str(8).map_err(status_decode)?.to_string(),
-            _ => {}
-        }
-    }
-    let record = AuthorityPlanRecord {
-        plan: plan.ok_or_else(|| internal("decode the authority plan journal", "missing plan"))?,
-        binding_id,
-        stable_identity_sha256,
-        device_id,
-        profile_id,
-        supersedes_job_id,
-        topology_sha256,
-        toolchain_id,
-    };
+    let record = AuthorityPlanRecord::decode(&encoded).map_err(status_decode)?;
     if record.plan.plan_id != plan_id
         || record.binding_id.is_empty()
         || record.stable_identity_sha256.len() != 32

@@ -267,11 +267,10 @@ impl Job {
     }
 
     pub fn events_from(&self, from_sequence: u64) -> Vec<JobEvent> {
-        self.events
-            .iter()
-            .filter(|event| event.sequence > from_sequence)
-            .cloned()
-            .collect()
+        let start = self
+            .events
+            .partition_point(|event| event.sequence <= from_sequence);
+        self.events[start..].to_vec()
     }
 
     pub fn last_reconcile_assessment(&self) -> Option<(String, String)> {

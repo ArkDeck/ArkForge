@@ -15,8 +15,8 @@
 #![forbid(unsafe_code)]
 
 use arkforge_core::digest::{
-    CanonicalCbor, CborError, CborValue, Domain, Sha256Digest, constant_time_eq, decode_canonical,
-    digest_canonical, hmac_sha256,
+    CanonicalCbor, CborError, CborMap, CborValue, Domain, Sha256Digest, constant_time_eq,
+    decode_canonical, digest_canonical, hmac_sha256,
 };
 use arkforge_core::effect::EffectSet;
 use arkforge_core::ids::{
@@ -50,30 +50,15 @@ impl StepAdmissionSnapshot {
 
 impl CanonicalCbor for StepAdmissionSnapshot {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            (
-                "capturedAtEpochMs",
-                CborValue::Unsigned(self.captured_at_epoch_ms),
-            ),
-            (
-                "freshnessDeadlineEpochMs",
-                CborValue::Unsigned(self.freshness_deadline_epoch_ms),
-            ),
-            ("deviceFactsDigest", self.device_facts_digest.to_cbor()),
-            (
-                "transportSessionDigest",
-                match self.transport_session_digest {
-                    Some(digest) => digest.to_cbor(),
-                    None => CborValue::Null,
-                },
-            ),
-            ("providerFactsDigest", self.provider_facts_digest.to_cbor()),
-            (
-                "toolchainFactsDigest",
-                self.toolchain_facts_digest.to_cbor(),
-            ),
-            ("artifactFactsDigest", self.artifact_facts_digest.to_cbor()),
-        ])
+        arkforge_core::cbor_map! {
+            "capturedAtEpochMs" => self.captured_at_epoch_ms,
+            "freshnessDeadlineEpochMs" => self.freshness_deadline_epoch_ms,
+            "deviceFactsDigest" => self.device_facts_digest,
+            "transportSessionDigest" => self.transport_session_digest,
+            "providerFactsDigest" => self.provider_facts_digest,
+            "toolchainFactsDigest" => self.toolchain_facts_digest,
+            "artifactFactsDigest" => self.artifact_facts_digest,
+        }
     }
 }
 
@@ -152,7 +137,9 @@ pub fn evaluate_freshness(
     if snapshot.artifact_facts_digest != current.artifact_facts_digest {
         return FreshnessVerdict::ContinuityBroken(ContinuityBreak::ArtifactFactsChanged);
     }
-    if current.now_epoch_ms >= snapshot.freshness_deadline_epoch_ms {
+    if current.now_epoch_ms < snapshot.captured_at_epoch_ms
+        || current.now_epoch_ms >= snapshot.freshness_deadline_epoch_ms
+    {
         return FreshnessVerdict::StaleSnapshot {
             elapsed_ms: current
                 .now_epoch_ms
@@ -231,98 +218,44 @@ impl StepPermit {
     /// the authority meant to sign.
     pub fn from_canonical_bytes(input: &[u8]) -> Result<StepPermit, PermitDecodeError> {
         let value = decode_canonical(input).map_err(PermitDecodeError::Cbor)?;
-        let CborValue::Map(entries) = value else {
-            return Err(PermitDecodeError::NotAMap);
+        let map = CborMap::from_value(&value).ok_or(PermitDecodeError::NotAMap)?;
+        let req = |name: &'static str| PermitDecodeError::Field(name);
+        let text = |name: &'static str| map.text(name).ok_or_else(|| req(name));
+        let unsigned = |name: &'static str| map.u64(name).ok_or_else(|| req(name));
+        let boolean = |name: &'static str| map.bool(name).ok_or_else(|| req(name));
+        let digest = |name: &'static str| map.digest(name).ok_or_else(|| req(name));
+        let sub = map
+            .map("authorityBinding")
+            .ok_or_else(|| req("authorityBinding"))?;
+        let binding = AuthorityBindingRef {
+            authority_namespace: AuthorityNamespace::new(
+                sub.text("authorityNamespace")
+                    .ok_or_else(|| req("authorityBinding"))?,
+            )
+            .map_err(|_| req("authorityBinding"))?,
+            binding_id: OpaqueId::new(
+                sub.text("bindingId")
+                    .ok_or_else(|| req("authorityBinding"))?,
+            )
+            .map_err(|_| req("authorityBinding"))?,
+            binding_revision: sub
+                .u64("bindingRevision")
+                .ok_or_else(|| req("authorityBinding"))?,
+            stable_identity_digest: sub
+                .digest("stableIdentityDigest")
+                .ok_or_else(|| req("authorityBinding"))?,
         };
-        let field = |name: &str| -> Option<&CborValue> {
-            entries
-                .iter()
-                .find(|(key, _)| matches!(key, CborValue::Text(text) if text == name))
-                .map(|(_, value)| value)
-        };
-        let text = |name: &'static str| -> Result<&str, PermitDecodeError> {
-            match field(name) {
-                Some(CborValue::Text(value)) => Ok(value.as_str()),
-                _ => Err(PermitDecodeError::Field(name)),
-            }
-        };
-        let unsigned = |name: &'static str| -> Result<u64, PermitDecodeError> {
-            match field(name) {
-                Some(CborValue::Unsigned(value)) => Ok(*value),
-                _ => Err(PermitDecodeError::Field(name)),
-            }
-        };
-        let boolean = |name: &'static str| -> Result<bool, PermitDecodeError> {
-            match field(name) {
-                Some(CborValue::Bool(value)) => Ok(*value),
-                _ => Err(PermitDecodeError::Field(name)),
-            }
-        };
-        let digest = |name: &'static str| -> Result<Sha256Digest, PermitDecodeError> {
-            match field(name) {
-                Some(CborValue::Bytes(bytes)) if bytes.len() == 32 => {
-                    let mut array = [0u8; 32];
-                    array.copy_from_slice(bytes);
-                    Ok(Sha256Digest::from_bytes(array))
-                }
-                _ => Err(PermitDecodeError::Field(name)),
-            }
-        };
-        let binding = match field("authorityBinding") {
-            Some(CborValue::Map(pairs)) => {
-                let sub = |name: &str| -> Option<&CborValue> {
-                    pairs
-                        .iter()
-                        .find(|(key, _)| matches!(key, CborValue::Text(text) if text == name))
-                        .map(|(_, value)| value)
-                };
-                let namespace = match sub("authorityNamespace") {
-                    Some(CborValue::Text(value)) => AuthorityNamespace::new(value)
-                        .map_err(|_| PermitDecodeError::Field("authorityBinding"))?,
-                    _ => return Err(PermitDecodeError::Field("authorityBinding")),
-                };
-                let binding_id = match sub("bindingId") {
-                    Some(CborValue::Text(value)) => OpaqueId::new(value)
-                        .map_err(|_| PermitDecodeError::Field("authorityBinding"))?,
-                    _ => return Err(PermitDecodeError::Field("authorityBinding")),
-                };
-                let revision = match sub("bindingRevision") {
-                    Some(CborValue::Unsigned(value)) => *value,
-                    _ => return Err(PermitDecodeError::Field("authorityBinding")),
-                };
-                let identity = match sub("stableIdentityDigest") {
-                    Some(CborValue::Bytes(bytes)) if bytes.len() == 32 => {
-                        let mut array = [0u8; 32];
-                        array.copy_from_slice(bytes);
-                        Sha256Digest::from_bytes(array)
-                    }
-                    _ => return Err(PermitDecodeError::Field("authorityBinding")),
-                };
-                AuthorityBindingRef {
-                    authority_namespace: namespace,
-                    binding_id,
-                    binding_revision: revision,
-                    stable_identity_digest: identity,
-                }
-            }
-            _ => return Err(PermitDecodeError::Field("authorityBinding")),
-        };
-
         let permit = StepPermit {
-            permit_id: PermitId::new(text("permitId")?)
-                .map_err(|_| PermitDecodeError::Field("permitId"))?,
+            permit_id: PermitId::new(text("permitId")?).map_err(|_| req("permitId"))?,
             authority_namespace: AuthorityNamespace::new(text("authorityNamespace")?)
-                .map_err(|_| PermitDecodeError::Field("authorityNamespace"))?,
+                .map_err(|_| req("authorityNamespace"))?,
             controller_session_id: ControllerSessionId::new(text("controllerSessionId")?)
-                .map_err(|_| PermitDecodeError::Field("controllerSessionId"))?,
-            job_id: JobId::new(text("jobId")?).map_err(|_| PermitDecodeError::Field("jobId"))?,
-            plan_id: PlanId::new(text("planId")?)
-                .map_err(|_| PermitDecodeError::Field("planId"))?,
+                .map_err(|_| req("controllerSessionId"))?,
+            job_id: JobId::new(text("jobId")?).map_err(|_| req("jobId"))?,
+            plan_id: PlanId::new(text("planId")?).map_err(|_| req("planId"))?,
             plan_digest: digest("planDigest")?,
-            step_id: StepId::new(text("stepId")?)
-                .map_err(|_| PermitDecodeError::Field("stepId"))?,
-            attempt_id: AttemptId::new(text("attemptId")?)
-                .map_err(|_| PermitDecodeError::Field("attemptId"))?,
+            step_id: StepId::new(text("stepId")?).map_err(|_| req("stepId"))?,
+            attempt_id: AttemptId::new(text("attemptId")?).map_err(|_| req("attemptId"))?,
             public_step_digest: digest("publicStepDigest")?,
             private_action_digest: digest("privateActionDigest")?,
             effect_set_digest: digest("effectSetDigest")?,
@@ -331,16 +264,11 @@ impl StepPermit {
             issued_at_epoch_ms: unsigned("issuedAtEpochMs")?,
             expires_at_epoch_ms: unsigned("expiresAtEpochMs")?,
             single_use: boolean("singleUse")?,
-            // Set by the caller from the tag that travelled beside the bytes.
             integrity_tag: PermitIntegrityTag {
                 epoch: PairingEpoch(0),
                 tag: Sha256Digest::from_bytes([0u8; 32]),
             },
         };
-
-        // The round trip is the check. If re-encoding differs, the bytes the
-        // authority signed are not the bytes this value stands for, and the
-        // tag would be verified against something else.
         let reencoded = permit.signing_body().map_err(PermitDecodeError::Cbor)?;
         if reencoded != input {
             return Err(PermitDecodeError::NotCanonical);
@@ -381,39 +309,24 @@ impl fmt::Display for PermitDecodeError {
 impl std::error::Error for PermitDecodeError {}
 
 fn permit_body(permit: &StepPermit) -> CborValue {
-    CborValue::map(vec![
-        ("permitId", permit.permit_id.to_cbor()),
-        ("authorityNamespace", permit.authority_namespace.to_cbor()),
-        (
-            "controllerSessionId",
-            permit.controller_session_id.to_cbor(),
-        ),
-        ("jobId", permit.job_id.to_cbor()),
-        ("planId", permit.plan_id.to_cbor()),
-        ("planDigest", permit.plan_digest.to_cbor()),
-        ("stepId", permit.step_id.to_cbor()),
-        ("attemptId", permit.attempt_id.to_cbor()),
-        ("publicStepDigest", permit.public_step_digest.to_cbor()),
-        (
-            "privateActionDigest",
-            permit.private_action_digest.to_cbor(),
-        ),
-        ("effectSetDigest", permit.effect_set_digest.to_cbor()),
-        ("authorityBinding", permit.authority_binding.to_cbor()),
-        (
-            "admittedDeviceFactsDigest",
-            permit.admitted_device_facts_digest.to_cbor(),
-        ),
-        (
-            "issuedAtEpochMs",
-            CborValue::Unsigned(permit.issued_at_epoch_ms),
-        ),
-        (
-            "expiresAtEpochMs",
-            CborValue::Unsigned(permit.expires_at_epoch_ms),
-        ),
-        ("singleUse", CborValue::Bool(permit.single_use)),
-    ])
+    arkforge_core::cbor_map! {
+        "permitId" => permit.permit_id,
+        "authorityNamespace" => permit.authority_namespace,
+        "controllerSessionId" => permit.controller_session_id,
+        "jobId" => permit.job_id,
+        "planId" => permit.plan_id,
+        "planDigest" => permit.plan_digest,
+        "stepId" => permit.step_id,
+        "attemptId" => permit.attempt_id,
+        "publicStepDigest" => permit.public_step_digest,
+        "privateActionDigest" => permit.private_action_digest,
+        "effectSetDigest" => permit.effect_set_digest,
+        "authorityBinding" => permit.authority_binding,
+        "admittedDeviceFactsDigest" => permit.admitted_device_facts_digest,
+        "issuedAtEpochMs" => permit.issued_at_epoch_ms,
+        "expiresAtEpochMs" => permit.expires_at_epoch_ms,
+        "singleUse" => permit.single_use,
+    }
 }
 
 /// An HMAC over the permit body, keyed by the controller pairing secret.
@@ -823,25 +736,15 @@ impl PossibleEffectSet {
 
 impl CanonicalCbor for PossibleEffectSet {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("effects", self.effects.to_cbor()),
-            (
-                "completeness",
-                CborValue::text(match self.completeness {
-                    EffectSetCompleteness::Bounded => "bounded",
-                    EffectSetCompleteness::Unbounded => "unbounded",
-                }),
-            ),
-            (
-                "sourceActionIds",
-                CborValue::array(
-                    self.source_action_ids
-                        .iter()
-                        .map(|id| id.to_cbor())
-                        .collect(),
-                ),
-            ),
-        ])
+        let completeness = match self.completeness {
+            EffectSetCompleteness::Bounded => "bounded",
+            EffectSetCompleteness::Unbounded => "unbounded",
+        };
+        arkforge_core::cbor_map! {
+            "effects" => self.effects,
+            "completeness" => completeness,
+            "sourceActionIds" => self.source_action_ids,
+        }
     }
 }
 

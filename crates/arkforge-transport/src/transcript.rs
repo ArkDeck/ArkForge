@@ -37,35 +37,15 @@ pub enum TranscriptProvenance {
     Synthetic,
 }
 
+arkforge_core::string_enum!(cbor TranscriptProvenance {
+    Captured => "captured",
+    DerivedFromPublishedReceipts => "derived-from-published-receipts",
+    Synthetic => "synthetic",
+});
+
 impl TranscriptProvenance {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TranscriptProvenance::Captured => "captured",
-            TranscriptProvenance::DerivedFromPublishedReceipts => "derived-from-published-receipts",
-            TranscriptProvenance::Synthetic => "synthetic",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "captured" => Some(TranscriptProvenance::Captured),
-            "derived-from-published-receipts" => {
-                Some(TranscriptProvenance::DerivedFromPublishedReceipts)
-            }
-            "synthetic" => Some(TranscriptProvenance::Synthetic),
-            _ => None,
-        }
-    }
-
-    /// Only a live capture can support a claim about how hardware behaves.
     pub fn supports_protocol_claims(self) -> bool {
         matches!(self, TranscriptProvenance::Captured)
-    }
-}
-
-impl CanonicalCbor for TranscriptProvenance {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
     }
 }
 
@@ -78,28 +58,13 @@ pub enum RecordKind {
     Invocation,
 }
 
-impl RecordKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RecordKind::Observation => "observation",
-            RecordKind::Attach => "attach",
-            RecordKind::Detach => "detach",
-            RecordKind::Rebind => "rebind",
-            RecordKind::Invocation => "invocation",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "observation" => Some(RecordKind::Observation),
-            "attach" => Some(RecordKind::Attach),
-            "detach" => Some(RecordKind::Detach),
-            "rebind" => Some(RecordKind::Rebind),
-            "invocation" => Some(RecordKind::Invocation),
-            _ => None,
-        }
-    }
-}
+arkforge_core::string_enum!(cbor RecordKind {
+    Observation => "observation",
+    Attach => "attach",
+    Detach => "detach",
+    Rebind => "rebind",
+    Invocation => "invocation",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RecordStatus {
@@ -109,26 +74,12 @@ pub enum RecordStatus {
     Disconnected,
 }
 
-impl RecordStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RecordStatus::Ok => "ok",
-            RecordStatus::Failed => "failed",
-            RecordStatus::Timeout => "timeout",
-            RecordStatus::Disconnected => "disconnected",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "ok" => Some(RecordStatus::Ok),
-            "failed" => Some(RecordStatus::Failed),
-            "timeout" => Some(RecordStatus::Timeout),
-            "disconnected" => Some(RecordStatus::Disconnected),
-            _ => None,
-        }
-    }
-}
+arkforge_core::string_enum!(cbor RecordStatus {
+    Ok => "ok",
+    Failed => "failed",
+    Timeout => "timeout",
+    Disconnected => "disconnected",
+});
 
 /// One recorded event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,59 +104,20 @@ pub struct TranscriptRecord {
 
 impl CanonicalCbor for TranscriptRecord {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("sequence", CborValue::Unsigned(self.sequence as u64)),
-            ("kind", CborValue::text(self.kind.as_str())),
-            ("atEpochMs", CborValue::Unsigned(self.at_epoch_ms)),
-            ("durationMs", CborValue::Unsigned(self.duration_ms)),
-            ("status", CborValue::text(self.status.as_str())),
-            (
-                "observation",
-                match &self.observation {
-                    Some(observation) => observation.to_cbor(),
-                    None => CborValue::Null,
-                },
-            ),
-            (
-                "action",
-                match &self.action {
-                    Some(action) => action.to_cbor(),
-                    None => CborValue::Null,
-                },
-            ),
-            (
-                "requestBytes",
-                match self.request_bytes {
-                    Some(value) => CborValue::Unsigned(value),
-                    None => CborValue::Null,
-                },
-            ),
-            (
-                "requestDigest",
-                match self.request_digest {
-                    Some(digest) => digest.to_cbor(),
-                    None => CborValue::Null,
-                },
-            ),
-            (
-                "responseBytes",
-                match self.response_bytes {
-                    Some(value) => CborValue::Unsigned(value),
-                    None => CborValue::Null,
-                },
-            ),
-            (
-                "responseDigest",
-                match self.response_digest {
-                    Some(digest) => digest.to_cbor(),
-                    None => CborValue::Null,
-                },
-            ),
-            (
-                "semantic",
-                CborValue::array(self.semantic.iter().map(|f| f.to_cbor()).collect()),
-            ),
-        ])
+        arkforge_core::cbor_map! {
+            "sequence" => self.sequence,
+            "kind" => self.kind,
+            "atEpochMs" => self.at_epoch_ms,
+            "durationMs" => self.duration_ms,
+            "status" => self.status,
+            "observation" => self.observation,
+            "action" => self.action,
+            "requestBytes" => self.request_bytes,
+            "requestDigest" => self.request_digest,
+            "responseBytes" => self.response_bytes,
+            "responseDigest" => self.response_digest,
+            "semantic" => self.semantic,
+        }
     }
 }
 
@@ -284,20 +196,14 @@ impl Transcript {
 
 impl CanonicalCbor for Transcript {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            (
-                "schemaVersion",
-                CborValue::text(self.schema_version.clone()),
-            ),
-            ("id", self.id.to_cbor()),
-            ("provenance", self.provenance.to_cbor()),
-            ("source", CborValue::text(self.source.clone())),
-            ("profileId", self.profile_id.to_cbor()),
-            (
-                "records",
-                CborValue::array(self.records.iter().map(|r| r.to_cbor()).collect()),
-            ),
-        ])
+        arkforge_core::cbor_map! {
+            "schemaVersion" => self.schema_version,
+            "id" => self.id,
+            "provenance" => self.provenance,
+            "source" => self.source,
+            "profileId" => self.profile_id,
+            "records" => self.records,
+        }
     }
 }
 

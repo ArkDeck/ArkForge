@@ -27,54 +27,30 @@ pub enum ParserConfidence {
     ProductionManifest,
 }
 
-impl ParserConfidence {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ParserConfidence::ResearchOnly => "researchOnly",
-            ParserConfidence::ProductionManifest => "productionManifest",
-        }
-    }
-}
-
-impl CanonicalCbor for ParserConfidence {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
-    }
-}
+arkforge_core::string_enum!(cbor ParserConfidence {
+    ResearchOnly => "researchOnly",
+    ProductionManifest => "productionManifest",
+});
 
 /// What a member is *structurally*, from the container format's own rules.
-///
-/// This is not "may it be written": that answer belongs to the DeviceProfile,
-/// which owns the target allowlist (architecture.md 10.4). A parser that
-/// decided writability would be a device policy hiding inside a format reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MemberRole {
-    /// Declares the on-device layout, e.g. `parameter.txt`.
     PartitionTable,
-    /// A loader or boot agent staged into volatile memory.
     Loader,
-    /// A payload image that *could* map to a partition, if a Profile says so.
     ImageCandidate,
-    /// Present, understood, and not execution-relevant.
     Metadata,
-    /// Present and not understood.
     Unclassified,
 }
 
-impl MemberRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            MemberRole::PartitionTable => "partitionTable",
-            MemberRole::Loader => "loader",
-            MemberRole::ImageCandidate => "imageCandidate",
-            MemberRole::Metadata => "metadata",
-            MemberRole::Unclassified => "unclassified",
-        }
-    }
-}
+arkforge_core::string_enum!(cbor MemberRole {
+    PartitionTable => "partitionTable",
+    Loader => "loader",
+    ImageCandidate => "imageCandidate",
+    Metadata => "metadata",
+    Unclassified => "unclassified",
+});
 
-/// One observed archive member. The parser records what is there; it does not
-/// decide whether it may be written.
+/// One observed archive member.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveMemberFact {
     pub path: String,
@@ -85,12 +61,12 @@ pub struct ArchiveMemberFact {
 
 impl CanonicalCbor for ArchiveMemberFact {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("path", CborValue::text(self.path.clone())),
-            ("sizeBytes", CborValue::Unsigned(self.size_bytes)),
-            ("sha256", self.sha256.to_cbor()),
-            ("role", CborValue::text(self.role.as_str())),
-        ])
+        arkforge_core::cbor_map! {
+            "path" => self.path,
+            "sizeBytes" => self.size_bytes,
+            "sha256" => self.sha256,
+            "role" => self.role,
+        }
     }
 }
 
@@ -101,28 +77,12 @@ pub enum PartitionAttribute {
     Grow,
 }
 
-impl PartitionAttribute {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PartitionAttribute::Bootable => "bootable",
-            PartitionAttribute::Grow => "grow",
-        }
-    }
+arkforge_core::string_enum!(cbor PartitionAttribute {
+    Bootable => "bootable",
+    Grow => "grow",
+});
 
-    /// Unknown attributes fail closed — an attribute this parser does not
-    /// understand may change what a write means.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "bootable" => Some(PartitionAttribute::Bootable),
-            "grow" => Some(PartitionAttribute::Grow),
-            _ => None,
-        }
-    }
-}
-
-/// Which branch of the source grammar produced an entry. Recorded so a
-/// manifest can be compared against the pinned ArkDeck decode without
-/// re-deriving it.
+/// Which branch of the source grammar produced an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GrammarBranch {
     Fixed,
@@ -130,15 +90,11 @@ pub enum GrammarBranch {
     RemainderGrow,
 }
 
-impl GrammarBranch {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            GrammarBranch::Fixed => "fixed",
-            GrammarBranch::FixedBootable => "fixedBootable",
-            GrammarBranch::RemainderGrow => "remainderGrow",
-        }
-    }
-}
+arkforge_core::string_enum!(cbor GrammarBranch {
+    Fixed => "fixed",
+    FixedBootable => "fixedBootable",
+    RemainderGrow => "remainderGrow",
+});
 
 /// One partition as the artifact's own table declares it.
 ///
@@ -165,29 +121,14 @@ impl PartitionEntryFact {
 
 impl CanonicalCbor for PartitionEntryFact {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("index", CborValue::Unsigned(self.index as u64)),
-            ("name", CborValue::text(self.name.clone())),
-            ("offsetSectors", CborValue::Unsigned(self.offset_sectors)),
-            (
-                "sizeSectors",
-                match self.size_sectors {
-                    Some(size) => CborValue::Unsigned(size),
-                    None => CborValue::Null,
-                },
-            ),
-            (
-                "attribute",
-                match self.attribute {
-                    Some(attribute) => CborValue::text(attribute.as_str()),
-                    None => CborValue::Null,
-                },
-            ),
-            (
-                "grammarBranch",
-                CborValue::text(self.grammar_branch.as_str()),
-            ),
-        ])
+        arkforge_core::cbor_map! {
+            "index" => self.index,
+            "name" => self.name,
+            "offsetSectors" => self.offset_sectors,
+            "sizeSectors" => self.size_sectors,
+            "attribute" => self.attribute,
+            "grammarBranch" => self.grammar_branch,
+        }
     }
 }
 
@@ -216,6 +157,9 @@ impl PartitionTableFact {
             if entry.size_sectors == Some(0) {
                 return Err(ManifestError::ZeroLengthPartition(entry.name.clone()));
             }
+            if entry.size_sectors.is_some() && entry.end_sector_exclusive().is_none() {
+                return Err(ManifestError::ExtentOverflow(entry.name.clone()));
+            }
         }
         for (left_index, left) in self.entries.iter().enumerate() {
             let Some(left_end) = left.end_sector_exclusive() else {
@@ -241,17 +185,11 @@ impl PartitionTableFact {
 
 impl CanonicalCbor for PartitionTableFact {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("device", CborValue::text(self.device.clone())),
-            (
-                "logicalBlockSize",
-                CborValue::Unsigned(self.logical_block_size as u64),
-            ),
-            (
-                "entries",
-                CborValue::array(self.entries.iter().map(|e| e.to_cbor()).collect()),
-            ),
-        ])
+        arkforge_core::cbor_map! {
+            "device" => self.device,
+            "logicalBlockSize" => self.logical_block_size,
+            "entries" => self.entries,
+        }
     }
 }
 
@@ -311,50 +249,19 @@ impl ArtifactManifest {
 
 impl CanonicalCbor for ArtifactManifest {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("format", self.format.to_cbor()),
-            ("contentDigest", self.content_digest.to_cbor()),
-            ("sizeBytes", CborValue::Unsigned(self.size_bytes)),
-            (
-                "members",
-                CborValue::array(self.members.iter().map(|m| m.to_cbor()).collect()),
+        arkforge_core::cbor_map! {
+            "format" => self.format,
+            "contentDigest" => self.content_digest,
+            "sizeBytes" => self.size_bytes,
+            "members" => self.members,
+            "partitionTable" => self.partition_table,
+            "buildFacts" => CborValue::Map(
+                self.build_facts.iter().map(|(k, v)| (k.to_cbor(), v.to_cbor())).collect(),
             ),
-            (
-                "partitionTable",
-                match &self.partition_table {
-                    Some(table) => table.to_cbor(),
-                    None => CborValue::Null,
-                },
-            ),
-            (
-                "buildFacts",
-                CborValue::Map(
-                    self.build_facts
-                        .iter()
-                        .map(|(key, value)| (key.to_cbor(), CborValue::text(value.clone())))
-                        .collect(),
-                ),
-            ),
-            (
-                "unclassifiedMembers",
-                CborValue::array(
-                    self.unclassified_members
-                        .iter()
-                        .map(|path| CborValue::text(path.clone()))
-                        .collect(),
-                ),
-            ),
-            (
-                "executionRelevantUnknowns",
-                CborValue::array(
-                    self.execution_relevant_unknowns
-                        .iter()
-                        .map(|unknown| unknown.to_cbor())
-                        .collect(),
-                ),
-            ),
-            ("confidence", self.confidence.to_cbor()),
-        ])
+            "unclassifiedMembers" => self.unclassified_members,
+            "executionRelevantUnknowns" => self.execution_relevant_unknowns,
+            "confidence" => self.confidence,
+        }
     }
 }
 
@@ -365,6 +272,7 @@ pub enum ManifestError {
     OverlappingPartitions { first: String, second: String },
     RemainderNotLast(String),
     ZeroLengthPartition(String),
+    ExtentOverflow(String),
     ProductionManifestWithUnknowns(Vec<String>),
 }
 
@@ -384,6 +292,12 @@ impl fmt::Display for ManifestError {
             ),
             ManifestError::ZeroLengthPartition(name) => {
                 write!(f, "partition {name:?} declares zero length")
+            }
+            ManifestError::ExtentOverflow(name) => {
+                write!(
+                    f,
+                    "partition {name:?} extent overflows 64-bit sector addressing"
+                )
             }
             ManifestError::ProductionManifestWithUnknowns(unknowns) => write!(
                 f,

@@ -227,7 +227,7 @@ areas:
   - area: CLI
     symbols:
       - req: AF-CLI-001..009
-        symbol: arkforge_cli (cmd/arkforge-cli/src/main.rs); arkforge_standalone::application
+        symbol: arkforge_cli (cmd/arkforge-cli/src/main.rs); arkforge_standalone::supervisor
         tests: [cmd/arkforge-cli/tests/cli_artifact.rs, cli_signing.rs, conformance_blackbox.rs, arkforge-conformance cli suite]
       - req: AF-CLI-010
         symbol: arkforge_cli::run_flash_verify; arkforge_standalone::supervisor::verify_flash

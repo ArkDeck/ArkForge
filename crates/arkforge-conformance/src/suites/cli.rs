@@ -41,26 +41,16 @@ fn emit(
             requirements,
             kind: "process",
             description: "Run the ArkForge CLI as a subprocess with exactly this argv, no daemon and a clean temporary runtime directory. Compare exit status and stdout/stderr byte-for-byte.".to_string(),
-            input: Json::object(vec![("argv", Json::strs(argv.iter().copied()))]),
-            expected: Json::object(vec![
-                ("exitCode", Json::Unsigned(expectation.exit_code)),
-                (
-                    "stdoutFile",
-                    if expectation.stdout.is_empty() {
+            input: crate::jobj!{"argv" => Json::strs(argv.iter().copied())},
+            expected: crate::jobj!{"exitCode" => Json::Unsigned(expectation.exit_code), "stdoutFile" => if expectation.stdout.is_empty() {
                         Json::Null
                     } else {
                         Json::str("stdout.txt")
-                    },
-                ),
-                (
-                    "stderrFile",
-                    if expectation.stderr.is_empty() {
+                    }, "stderrFile" => if expectation.stderr.is_empty() {
                         Json::Null
                     } else {
                         Json::str("stderr.txt")
-                    },
-                ),
-            ]),
+                    }},
         },
         files,
     );

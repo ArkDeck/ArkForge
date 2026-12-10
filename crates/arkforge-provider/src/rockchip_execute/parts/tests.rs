@@ -321,17 +321,9 @@ fn parallel_validation_pins_the_file_and_rechecks_its_inode_fingerprint() {
     std::fs::set_permissions(&path, permissions).unwrap();
     assert!(validated.prepare_for_write().is_err());
 
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    {
-        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        let _ = std::fs::set_permissions(&path, permissions);
     }
     let _ = std::fs::remove_file(path);
 }

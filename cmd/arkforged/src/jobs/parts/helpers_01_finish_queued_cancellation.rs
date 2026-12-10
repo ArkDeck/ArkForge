@@ -19,6 +19,12 @@ pub(super) fn conclude_cancellation(
     _prior: Sha256Digest,
     reason: &str,
 ) -> Result<(), JobError> {
+    if !job.state.may_transition_to(JobState::CancelledSafe) {
+        return Err(JobError::IllegalTransition {
+            from: job.state,
+            to: JobState::CancelledSafe,
+        });
+    }
     let step_id = job.current_step_id();
     let event_sequence = job.next_sequence();
     let digest = job.journal.append(
@@ -265,11 +271,9 @@ pub(super) fn managed_control_for(
     private_plan: &StoredProviderPlan,
     step_id: &str,
 ) -> Result<Option<ManagedControlSpec>, JobError> {
-    let Some(action) = private_plan
-        .actions
-        .iter()
-        .find(|action| action.step_id.as_str() == step_id)
-    else {
+    let Some(action) = private_plan.actions.iter().find(|action| {
+        action.step_id.as_str() == step_id && action.role == PrivateActionRole::PrimaryEffect
+    }) else {
         return Err(JobError::StepHasNoAction(step_id.to_string()));
     };
     match StoredAction::decode(action) {

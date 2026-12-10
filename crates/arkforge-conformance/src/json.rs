@@ -18,6 +18,81 @@ pub enum Json {
     Object(Vec<(String, Json)>),
 }
 
+impl From<bool> for Json {
+    fn from(v: bool) -> Self {
+        Json::Bool(v)
+    }
+}
+impl From<u64> for Json {
+    fn from(v: u64) -> Self {
+        Json::Unsigned(v)
+    }
+}
+impl From<u32> for Json {
+    fn from(v: u32) -> Self {
+        Json::Unsigned(u64::from(v))
+    }
+}
+impl From<usize> for Json {
+    fn from(v: usize) -> Self {
+        Json::Unsigned(v as u64)
+    }
+}
+impl From<i64> for Json {
+    fn from(v: i64) -> Self {
+        Json::Signed(v)
+    }
+}
+impl From<&str> for Json {
+    fn from(v: &str) -> Self {
+        Json::Str(v.to_owned())
+    }
+}
+impl From<String> for Json {
+    fn from(v: String) -> Self {
+        Json::Str(v)
+    }
+}
+impl From<&String> for Json {
+    fn from(v: &String) -> Self {
+        Json::Str(v.clone())
+    }
+}
+impl From<std::borrow::Cow<'_, str>> for Json {
+    fn from(v: std::borrow::Cow<'_, str>) -> Self {
+        Json::Str(v.into_owned())
+    }
+}
+impl From<Vec<Json>> for Json {
+    fn from(v: Vec<Json>) -> Self {
+        Json::Array(v)
+    }
+}
+impl<T: Into<Json>> From<Option<T>> for Json {
+    fn from(v: Option<T>) -> Self {
+        match v {
+            Some(x) => x.into(),
+            None => Json::Null,
+        }
+    }
+}
+
+#[macro_export]
+macro_rules! jobj {
+    ($($key:expr => $val:expr),* $(,)?) => {
+        $crate::json::Json::Object(vec![
+            $(($key.to_owned(), $crate::json::Json::from($val))),*
+        ])
+    };
+}
+
+#[macro_export]
+macro_rules! jarr {
+    ($($val:expr),* $(,)?) => {
+        $crate::json::Json::Array(vec![$($crate::json::Json::from($val)),*])
+    };
+}
+
 impl Json {
     pub fn str(value: impl Into<String>) -> Json {
         Json::Str(value.into())

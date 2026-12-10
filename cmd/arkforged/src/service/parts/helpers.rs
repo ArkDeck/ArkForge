@@ -342,8 +342,7 @@ pub(super) fn encode_effect(effect: &PersistentEffect) -> Effect {
 pub(super) fn recovered_managed_control_possible_effects(
     journal: &arkforge_engine::journal::Journal,
 ) -> Option<PossibleEffectSet> {
-    let ledger = PermitLedger::from_journal(journal);
-    let unresolved = ledger.unresolved();
+    let unresolved = journal.permit_ledger().unresolved();
     if unresolved.is_empty() {
         return None;
     }
@@ -404,24 +403,18 @@ pub(super) fn encode_transient(effect: &TransientEffect) -> Effect {
 }
 
 pub(super) fn encode_data_impact(impact: &arkforge_core::DataImpact) -> Vec<KeyValue> {
-    vec![
-        KeyValue {
-            key: "userdata".into(),
-            value: impact.userdata.as_str().to_string(),
-        },
-        KeyValue {
-            key: "calibration".into(),
-            value: impact.calibration.as_str().to_string(),
-        },
-        KeyValue {
-            key: "nonVolatileConfig".into(),
-            value: impact.non_volatile_config.as_str().to_string(),
-        },
-        KeyValue {
-            key: "secureStorage".into(),
-            value: impact.secure_storage.as_str().to_string(),
-        },
+    [
+        ("userdata", impact.userdata),
+        ("calibration", impact.calibration),
+        ("nonVolatileConfig", impact.non_volatile_config),
+        ("secureStorage", impact.secure_storage),
     ]
+    .into_iter()
+    .map(|(k, v)| KeyValue {
+        key: k.into(),
+        value: v.as_str().to_owned(),
+    })
+    .collect()
 }
 
 pub(super) fn completeness_name(completeness: EffectSetCompleteness) -> &'static str {

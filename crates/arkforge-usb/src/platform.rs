@@ -69,51 +69,34 @@ struct IoCfPlugInInterface {
 }
 
 /// SDK layout of `IOUSBInterfaceInterface182` through `WritePipeTO`.
-/// Unused function slots are pointers solely to preserve their ABI offsets.
+/// Padding arrays preserve exact ABI vtable slot offsets.
 #[repr(C)]
 struct IoUsbInterface182 {
     reserved: *mut c_void,
     query_interface: QueryInterface,
     add_ref: AddRef,
     release: Release,
-    create_async_event_source: *const c_void,
-    get_async_event_source: *const c_void,
-    create_async_port: *const c_void,
-    get_async_port: *const c_void,
+    _async_slots: [*const c_void; 4],
     usb_interface_open: InterfaceOpenClose,
     usb_interface_close: InterfaceOpenClose,
-    get_interface_class: *const c_void,
-    get_interface_subclass: *const c_void,
-    get_interface_protocol: *const c_void,
-    get_device_vendor: *const c_void,
-    get_device_product: *const c_void,
-    get_device_release: *const c_void,
-    get_configuration_value: *const c_void,
-    get_interface_number: *const c_void,
-    get_alternate_setting: *const c_void,
+    _descriptor_slots: [*const c_void; 9],
     get_num_endpoints: unsafe extern "C" fn(*mut c_void, *mut u8) -> IoReturn,
-    get_location_id: *const c_void,
-    get_device: *const c_void,
-    set_alternate_interface: *const c_void,
-    get_bus_frame_number: *const c_void,
-    control_request: *const c_void,
-    control_request_async: *const c_void,
+    _control_slots: [*const c_void; 6],
     get_pipe_properties: GetPipeProperties,
-    get_pipe_status: *const c_void,
-    abort_pipe: *const c_void,
-    reset_pipe: *const c_void,
-    clear_pipe_stall: *const c_void,
-    read_pipe: *const c_void,
-    write_pipe: *const c_void,
-    read_pipe_async: *const c_void,
-    write_pipe_async: *const c_void,
-    read_isoch_pipe_async: *const c_void,
-    write_isoch_pipe_async: *const c_void,
-    control_request_to: *const c_void,
-    control_request_async_to: *const c_void,
+    _pipe_slots: [*const c_void; 12],
     read_pipe_to: ReadPipeTo,
     write_pipe_to: WritePipeTo,
 }
+
+const _: () = {
+    let ptr = core::mem::size_of::<*const c_void>();
+    assert!(core::mem::size_of::<IoUsbInterface182>() == 41 * ptr);
+    assert!(core::mem::offset_of!(IoUsbInterface182, usb_interface_open) == 8 * ptr);
+    assert!(core::mem::offset_of!(IoUsbInterface182, get_num_endpoints) == 19 * ptr);
+    assert!(core::mem::offset_of!(IoUsbInterface182, get_pipe_properties) == 26 * ptr);
+    assert!(core::mem::offset_of!(IoUsbInterface182, read_pipe_to) == 39 * ptr);
+    assert!(core::mem::offset_of!(IoUsbInterface182, write_pipe_to) == 40 * ptr);
+};
 
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
@@ -196,24 +179,11 @@ pub fn open_unique(
     selector: UsbInterfaceSelector,
     timeout_ms: u32,
 ) -> Result<Box<dyn BulkInterface>, UsbError> {
-    let mut matches: Vec<ServiceRecord> = collect_services()?
-        .into_iter()
-        .filter(|service| selector.matches(&service.descriptor))
-        .collect();
-    match matches.len() {
-        0 => Err(UsbError::NoMatchingInterface(selector)),
-        1 => {
-            let service = matches.pop().expect("one matched interface");
-            let handle = InterfaceHandle::from_service(service.service.0, service.descriptor)?;
-            Ok(Box::new(handle.open(timeout_ms)?))
-        }
-        _ => Err(UsbError::AmbiguousInterfaces(
-            matches
-                .iter()
-                .map(|service| service.descriptor.clone())
-                .collect(),
-        )),
-    }
+    open_matching(
+        |d| selector.matches(d),
+        || UsbError::NoMatchingInterface(selector),
+        timeout_ms,
+    )
 }
 
 pub fn open_exact(
@@ -221,22 +191,31 @@ pub fn open_exact(
     expected: &UsbInterfaceDescriptor,
     timeout_ms: u32,
 ) -> Result<Box<dyn BulkInterface>, UsbError> {
+    open_matching(
+        |d| selector.matches(d) && d == expected,
+        || UsbError::NoExactInterface(expected.clone()),
+        timeout_ms,
+    )
+}
+
+fn open_matching(
+    predicate: impl Fn(&UsbInterfaceDescriptor) -> bool,
+    on_missing: impl FnOnce() -> UsbError,
+    timeout_ms: u32,
+) -> Result<Box<dyn BulkInterface>, UsbError> {
     let mut matches: Vec<ServiceRecord> = collect_services()?
         .into_iter()
-        .filter(|service| selector.matches(&service.descriptor) && service.descriptor == *expected)
+        .filter(|service| predicate(&service.descriptor))
         .collect();
     match matches.len() {
-        0 => Err(UsbError::NoExactInterface(expected.clone())),
+        0 => Err(on_missing()),
         1 => {
-            let service = matches.pop().expect("one exact interface");
+            let service = matches.pop().expect("one matched interface");
             let handle = InterfaceHandle::from_service(service.service.0, service.descriptor)?;
             Ok(Box::new(handle.open(timeout_ms)?))
         }
         _ => Err(UsbError::AmbiguousInterfaces(
-            matches
-                .iter()
-                .map(|service| service.descriptor.clone())
-                .collect(),
+            matches.into_iter().map(|s| s.descriptor).collect(),
         )),
     }
 }
@@ -544,31 +523,24 @@ fn registry_descriptor(service: IoService) -> Result<UsbInterfaceDescriptor, Usb
                 .and_then(|device| string_property(device.0, name))
         })
     };
+    let u16_field = |name| {
+        u16::try_from(field(name)?)
+            .map_err(|_| UsbError::Enumeration(format!("{name} does not fit a USB descriptor")))
+    };
+    let u8_field = |name| {
+        u8::try_from(field(name)?)
+            .map_err(|_| UsbError::Enumeration(format!("{name} does not fit a USB descriptor")))
+    };
     Ok(UsbInterfaceDescriptor {
-        vendor_id: u16::try_from(field("idVendor")?)
-            .map_err(|_| UsbError::Enumeration("idVendor does not fit a USB descriptor".into()))?,
-        product_id: u16::try_from(field("idProduct")?)
-            .map_err(|_| UsbError::Enumeration("idProduct does not fit a USB descriptor".into()))?,
-        usb_specification: u16::try_from(field("bcdUSB")?)
-            .map_err(|_| UsbError::Enumeration("bcdUSB does not fit a USB descriptor".into()))?,
-        device_release: u16::try_from(field("bcdDevice")?)
-            .map_err(|_| UsbError::Enumeration("bcdDevice does not fit a USB descriptor".into()))?,
+        vendor_id: u16_field("idVendor")?,
+        product_id: u16_field("idProduct")?,
+        usb_specification: u16_field("bcdUSB")?,
+        device_release: u16_field("bcdDevice")?,
         location_id: field("locationID")?,
-        interface_class: u8::try_from(field("bInterfaceClass")?).map_err(|_| {
-            UsbError::Enumeration("bInterfaceClass does not fit a USB descriptor".into())
-        })?,
-        interface_subclass: u8::try_from(field("bInterfaceSubClass")?).map_err(|_| {
-            UsbError::Enumeration("bInterfaceSubClass does not fit a USB descriptor".into())
-        })?,
-        interface_protocol: u8::try_from(field("bInterfaceProtocol")?).map_err(|_| {
-            UsbError::Enumeration("bInterfaceProtocol does not fit a USB descriptor".into())
-        })?,
-        interface_number: u8::try_from(field("bInterfaceNumber")?).map_err(|_| {
-            UsbError::Enumeration("bInterfaceNumber does not fit a USB descriptor".into())
-        })?,
-        // IOUSBHost normally mirrors device descriptor strings onto the
-        // interface node, but that is not an ABI guarantee. Loader firmware
-        // variants may expose them only on the parent IOUSBHostDevice.
+        interface_class: u8_field("bInterfaceClass")?,
+        interface_subclass: u8_field("bInterfaceSubClass")?,
+        interface_protocol: u8_field("bInterfaceProtocol")?,
+        interface_number: u8_field("bInterfaceNumber")?,
         serial: text("USB Serial Number"),
         product_name: text("USB Product Name"),
         vendor_name: text("USB Vendor Name"),
@@ -582,28 +554,35 @@ fn parent_service(service: IoService) -> Option<IoObjectGuard> {
     (status == IO_SUCCESS && parent != 0).then_some(IoObjectGuard(parent))
 }
 
-fn number_property(service: IoService, name: &str) -> Option<u32> {
+struct CfGuard(CfTypeRef);
+impl Drop for CfGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
+fn cf_property(service: IoService, name: &str, expected_type: usize) -> Option<CfGuard> {
     let name = CString::new(name).ok()?;
-    let key =
-        unsafe { CFStringCreateWithCString(ptr::null(), name.as_ptr(), CF_STRING_ENCODING_UTF8) };
-    if key.is_null() {
+    let key = CfGuard(unsafe {
+        CFStringCreateWithCString(ptr::null(), name.as_ptr(), CF_STRING_ENCODING_UTF8)
+    });
+    if key.0.is_null() {
         return None;
     }
-    let value = unsafe { IORegistryEntryCreateCFProperty(service, key, ptr::null(), 0) };
-    unsafe { CFRelease(key) };
-    if value.is_null() {
+    let value = CfGuard(unsafe { IORegistryEntryCreateCFProperty(service, key.0, ptr::null(), 0) });
+    if value.0.is_null() || unsafe { CFGetTypeID(value.0) != expected_type } {
         return None;
     }
-    let is_number = unsafe { CFGetTypeID(value) == CFNumberGetTypeID() };
-    if !is_number {
-        unsafe { CFRelease(value) };
-        return None;
-    }
+    Some(value)
+}
+
+fn number_property(service: IoService, name: &str) -> Option<u32> {
+    let value = cf_property(service, name, unsafe { CFNumberGetTypeID() })?;
     let mut parsed = 0i64;
-    // kCFNumberSInt64Type = 4. Asking CF to widen here avoids depending on
-    // the concrete number width used by one macOS registry producer.
-    let copied = unsafe { CFNumberGetValue(value, 4, (&mut parsed as *mut i64).cast()) };
-    unsafe { CFRelease(value) };
+    // kCFNumberSInt64Type = 4.
+    let copied = unsafe { CFNumberGetValue(value.0, 4, (&mut parsed as *mut i64).cast()) };
     if !copied || parsed < 0 {
         return None;
     }
@@ -611,32 +590,16 @@ fn number_property(service: IoService, name: &str) -> Option<u32> {
 }
 
 fn string_property(service: IoService, name: &str) -> Option<String> {
-    let name = CString::new(name).ok()?;
-    let key =
-        unsafe { CFStringCreateWithCString(ptr::null(), name.as_ptr(), CF_STRING_ENCODING_UTF8) };
-    if key.is_null() {
-        return None;
-    }
-    let value = unsafe { IORegistryEntryCreateCFProperty(service, key, ptr::null(), 0) };
-    unsafe { CFRelease(key) };
-    if value.is_null() {
-        return None;
-    }
-    let is_string = unsafe { CFGetTypeID(value) == CFStringGetTypeID() };
-    if !is_string {
-        unsafe { CFRelease(value) };
-        return None;
-    }
+    let value = cf_property(service, name, unsafe { CFStringGetTypeID() })?;
     let mut buffer = [0i8; 1024];
     let copied = unsafe {
         CFStringGetCString(
-            value,
+            value.0,
             buffer.as_mut_ptr(),
             buffer.len() as isize,
             CF_STRING_ENCODING_UTF8,
         )
     };
-    unsafe { CFRelease(value) };
     if !copied {
         return None;
     }

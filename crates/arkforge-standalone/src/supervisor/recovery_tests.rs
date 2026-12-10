@@ -926,3 +926,57 @@ fn new_grant_covers_all_sources_without_extending_an_expired_grant() {
         );
     }
 }
+
+#[test]
+fn prop_si_020_024_recovery_budget_ceiling_and_fact_order_invariance() {
+    // SI-020 / SI-021: Budget ceiling (MAX_EPOCHS = 16) is never exceeded and never refunded
+    // even across arbitrary numbers of attempts; SI-024: fact-order-independent completion.
+    let fixture = Fixture::new("prop-budget-ceiling");
+    let mut seed = 0x5120_0016u64;
+    let mut next_u64 = || {
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        seed.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    };
+
+    for epoch in 1..=16u64 {
+        let grant = budget::next(&fixture.root).unwrap();
+        assert_eq!(grant.ordinal, epoch);
+        let (_, mut proof) = fixture.replacement();
+        proof.assessment.job_id = format!("JOB-OLD-{epoch}");
+        proof.assessment.candidate_plan_id = format!("PLAN-NEW-{epoch}");
+        proof.budget = Some(grant);
+        persist(
+            &path(&fixture.root, &proof.assessment.candidate_plan_id, "proof"),
+            &proof.encode(),
+        )
+        .unwrap();
+        reserve_sources(&fixture.root, &proof).unwrap();
+    }
+    assert!(
+        budget::next(&fixture.root).is_err(),
+        "17th recovery epoch must be refused (MAX_EPOCHS = 16)"
+    );
+
+    // SI-024: Randomized permutations of recovery receipt facts must produce identical
+    // completion acceptance against the canonical receipt.
+    let mut base_facts: Vec<arkforge_ipc::messages::KeyValue> = (0..6)
+        .map(|i| arkforge_ipc::messages::KeyValue {
+            key: format!("k{i}"),
+            value: format!("v{}", next_u64() % 1000),
+        })
+        .collect();
+    let expected = arkforged::jobs::canonical_facts_digest(&base_facts);
+    for _ in 0..64 {
+        for i in (1..base_facts.len()).rev() {
+            let j = (next_u64() as usize) % (i + 1);
+            base_facts.swap(i, j);
+        }
+        assert_eq!(
+            arkforged::jobs::canonical_facts_digest(&base_facts),
+            expected,
+            "recovery receipt digest must be invariant to KeyValue order (SI-024)"
+        );
+    }
+}

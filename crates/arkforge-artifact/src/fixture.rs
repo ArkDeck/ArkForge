@@ -165,9 +165,13 @@ pub fn fixture_body(name: &str, length: usize) -> Vec<u8> {
 }
 
 /// The pinned DAYU200 archive shape: 17 members, real partition table, build
-/// facts embedded inside `system.img`.
+/// facts embedded inside `system.img`. Cached per process so repeated callers
+/// do not rebuild and recompress the fixture archive.
 pub fn dayu200_archive() -> Vec<u8> {
-    dayu200_archive_with(|_, body| body)
+    static CACHED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| dayu200_archive_with(|_, body| body))
+        .clone()
 }
 
 /// Same, with a hook to perturb one member — for negative tests.

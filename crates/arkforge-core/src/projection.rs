@@ -27,28 +27,12 @@ pub enum PrivateActionRole {
     ReadOnlyTransportSubAction,
 }
 
-impl PrivateActionRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PrivateActionRole::PrimaryEffect => "primaryEffect",
-            PrivateActionRole::ReadOnlyTransportSubAction => "readOnlyTransportSubAction",
-        }
-    }
-}
-
-impl CanonicalCbor for PrivateActionRole {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
-    }
-}
+crate::string_enum!(cbor PrivateActionRole {
+    PrimaryEffect => "primaryEffect",
+    ReadOnlyTransportSubAction => "readOnlyTransportSubAction",
+});
 
 /// One private provider action.
-///
-/// `body` is provider-shaped and stays inside the daemon; only
-/// `digest()` crosses to the authority. The declared target/range/content
-/// fields are the part Core can check against the public step, which is what
-/// makes "private address exceeds public semantic target" detectable here
-/// instead of during review.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrivateActionRecord {
     pub action_id: ActionId,
@@ -62,7 +46,6 @@ pub struct PrivateActionRecord {
 }
 
 impl PrivateActionRecord {
-    /// `privateActionDigest[i]` per architecture.md 6.2.
     pub fn digest(&self) -> Result<Sha256Digest, CborError> {
         digest_canonical(Domain::PrivateAction, self)
     }
@@ -70,34 +53,16 @@ impl PrivateActionRecord {
 
 impl CanonicalCbor for PrivateActionRecord {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("actionId", self.action_id.to_cbor()),
-            ("stepId", self.step_id.to_cbor()),
-            ("role", self.role.to_cbor()),
-            ("effectClass", self.effect_class.to_cbor()),
-            (
-                "declaredTarget",
-                match &self.declared_target {
-                    Some(target) => target.to_cbor(),
-                    None => CborValue::Null,
-                },
-            ),
-            (
-                "declaredRange",
-                match &self.declared_range {
-                    Some(range) => range.to_cbor(),
-                    None => CborValue::Null,
-                },
-            ),
-            (
-                "contentDigest",
-                match &self.content_digest {
-                    Some(digest) => digest.to_cbor(),
-                    None => CborValue::Null,
-                },
-            ),
-            ("body", self.body.clone()),
-        ])
+        crate::cbor_map! {
+            "actionId" => self.action_id,
+            "stepId" => self.step_id,
+            "role" => self.role,
+            "effectClass" => self.effect_class,
+            "declaredTarget" => self.declared_target,
+            "declaredRange" => self.declared_range,
+            "contentDigest" => self.content_digest,
+            "body" => self.body,
+        }
     }
 }
 
@@ -112,12 +77,12 @@ pub struct ActionDigestBinding {
 
 impl CanonicalCbor for ActionDigestBinding {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("stepId", self.step_id.to_cbor()),
-            ("actionId", self.action_id.to_cbor()),
-            ("role", self.role.to_cbor()),
-            ("privateActionDigest", self.private_action_digest.to_cbor()),
-        ])
+        crate::cbor_map! {
+            "stepId" => self.step_id,
+            "actionId" => self.action_id,
+            "role" => self.role,
+            "privateActionDigest" => self.private_action_digest,
+        }
     }
 }
 
@@ -203,6 +168,16 @@ pub fn validate_projection(
         }
     }
 
+    let mut sub_actions_by_step: BTreeMap<&str, Vec<&PrivateActionRecord>> = BTreeMap::new();
+    for action in &private_plan.actions {
+        if action.role != PrivateActionRole::PrimaryEffect {
+            sub_actions_by_step
+                .entry(action.step_id.as_str())
+                .or_default()
+                .push(action);
+        }
+    }
+
     let mut per_action = Vec::with_capacity(private_plan.actions.len());
     for step in public_steps {
         let primary = primary_by_step
@@ -238,6 +213,14 @@ pub fn validate_projection(
                     });
                 }
             }
+        } else if matches!(
+            step.kind,
+            FlashStepKind::WriteTarget | FlashStepKind::EraseTarget
+        ) {
+            return Err(ProjectionError::PrivateTargetOutsidePublicTarget {
+                step: step.step_id.to_string(),
+                action: primary.action_id.to_string(),
+            });
         }
 
         if let (Some(public_content), Some(private_content)) =
@@ -264,17 +247,15 @@ pub fn validate_projection(
             private_action_digest: primary_digest,
         });
 
-        for action in private_plan
-            .actions
-            .iter()
-            .filter(|a| a.step_id == step.step_id && a.role != PrivateActionRole::PrimaryEffect)
-        {
-            per_action.push(ActionDigestBinding {
-                step_id: step.step_id.clone(),
-                action_id: action.action_id.clone(),
-                role: action.role,
-                private_action_digest: action.digest().map_err(ProjectionError::Cbor)?,
-            });
+        if let Some(subs) = sub_actions_by_step.get(step.step_id.as_str()) {
+            for action in subs {
+                per_action.push(ActionDigestBinding {
+                    step_id: step.step_id.clone(),
+                    action_id: action.action_id.clone(),
+                    role: action.role,
+                    private_action_digest: action.digest().map_err(ProjectionError::Cbor)?,
+                });
+            }
         }
     }
 
@@ -302,13 +283,16 @@ pub fn validate_projection(
 
 /// Every declared effect is claimed by exactly one step, and every effectful
 /// step claims a declared effect (architecture.md 5.4, 6.3).
+/// Uses augmenting-path bipartite matching so valid 1:1 bijections succeed
+/// independent of declaration ordering.
 fn validate_effect_coverage(
     public_steps: &[PublicFlashStep],
     primary_by_step: &BTreeMap<&str, &PrivateActionRecord>,
     effect_set: &EffectSet,
 ) -> Result<(), ProjectionError> {
-    let mut persistent_claimed = vec![false; effect_set.persistent.len()];
-    let mut transient_claimed = vec![false; effect_set.transient.len()];
+    let mut persistent_steps: Vec<(&PublicFlashStep, &SemanticTarget, &PrivateActionRecord)> =
+        Vec::new();
+    let mut transient_steps: Vec<&PublicFlashStep> = Vec::new();
 
     for step in public_steps {
         match step.kind {
@@ -319,51 +303,85 @@ fn validate_effect_coverage(
                 let primary = primary_by_step
                     .get(step.step_id.as_str())
                     .expect("primary presence checked by caller");
-                let index = effect_set
-                    .persistent
-                    .iter()
-                    .enumerate()
-                    .position(|(index, effect)| {
-                        !persistent_claimed[index]
-                            && persistent_effect_matches(effect, step, target, primary)
-                    })
-                    .ok_or_else(|| ProjectionError::StepEffectNotDeclared {
-                        step: step.step_id.to_string(),
-                        kind: step.kind,
-                    })?;
-                persistent_claimed[index] = true;
+                persistent_steps.push((step, target, primary));
             }
             FlashStepKind::EnsureMode
             | FlashStepKind::Reboot
             | FlashStepKind::LoadEphemeralAgent => {
-                if let Some(index) =
-                    effect_set
-                        .transient
-                        .iter()
-                        .enumerate()
-                        .position(|(index, effect)| {
-                            !transient_claimed[index] && transient_effect_matches(effect, step)
-                        })
-                {
-                    transient_claimed[index] = true;
-                } else {
-                    return Err(ProjectionError::StepEffectNotDeclared {
-                        step: step.step_id.to_string(),
-                        kind: step.kind,
-                    });
-                }
+                transient_steps.push(step);
             }
             _ => {}
         }
     }
 
-    if let Some(index) = persistent_claimed.iter().position(|claimed| !claimed) {
+    let persistent_matched = match_bipartite(
+        persistent_steps.len(),
+        effect_set.persistent.len(),
+        |s_idx, e_idx| {
+            let (step, target, primary) = persistent_steps[s_idx];
+            persistent_effect_matches(&effect_set.persistent[e_idx], step, target, primary)
+        },
+    )
+    .map_err(|s_idx| ProjectionError::StepEffectNotDeclared {
+        step: persistent_steps[s_idx].0.step_id.to_string(),
+        kind: persistent_steps[s_idx].0.kind,
+    })?;
+    if let Some(index) = persistent_matched.iter().position(|slot| slot.is_none()) {
         return Err(ProjectionError::UnclaimedPersistentEffect(index));
     }
-    if let Some(index) = transient_claimed.iter().position(|claimed| !claimed) {
+
+    let transient_matched = match_bipartite(
+        transient_steps.len(),
+        effect_set.transient.len(),
+        |s_idx, e_idx| {
+            transient_effect_matches(&effect_set.transient[e_idx], transient_steps[s_idx])
+        },
+    )
+    .map_err(|s_idx| ProjectionError::StepEffectNotDeclared {
+        step: transient_steps[s_idx].step_id.to_string(),
+        kind: transient_steps[s_idx].kind,
+    })?;
+    if let Some(index) = transient_matched.iter().position(|slot| slot.is_none()) {
         return Err(ProjectionError::UnclaimedTransientEffect(index));
     }
     Ok(())
+}
+
+/// Kuhn's augmenting-path bipartite matcher. Returns `right_match[e] = Some(s)`
+/// if every left node matches a distinct right node, else `Err(unmatched_left)`.
+fn match_bipartite(
+    left_len: usize,
+    right_len: usize,
+    edges: impl Fn(usize, usize) -> bool,
+) -> Result<Vec<Option<usize>>, usize> {
+    fn dfs(
+        u: usize,
+        right_len: usize,
+        edges: &impl Fn(usize, usize) -> bool,
+        visited: &mut [bool],
+        right_match: &mut [Option<usize>],
+    ) -> bool {
+        for v in 0..right_len {
+            if visited[v] || !edges(u, v) {
+                continue;
+            }
+            visited[v] = true;
+            if right_match[v].is_none_or(|prev| dfs(prev, right_len, edges, visited, right_match)) {
+                right_match[v] = Some(u);
+                return true;
+            }
+        }
+        false
+    }
+
+    let mut right_match = vec![None; right_len];
+    for u in 0..left_len {
+        let mut visited = vec![false; right_len];
+        if !dfs(u, right_len, &edges, &mut visited, &mut right_match) {
+            return Err(u);
+        }
+    }
+    Ok(right_match)
 }
 
 fn persistent_effect_matches(
@@ -419,11 +437,14 @@ fn persistent_effect_matches(
     if !effect_target_matches {
         return false;
     }
-    // The private action's range may not exceed the declared public effect.
+    // The private action's range must be declared and bounded by the public effect.
     match (primary.declared_range, effect_range) {
-        (Some(private_range), Some(effect_range)) => effect_range.contains_range(&private_range),
-        (None, _) => true,
-        (Some(_), None) => false,
+        (Some(private_range), Some(effect_range)) => {
+            ByteRange::new(private_range.start, private_range.length).is_ok()
+                && ByteRange::new(effect_range.start, effect_range.length).is_ok()
+                && effect_range.contains_range(&private_range)
+        }
+        _ => false,
     }
 }
 

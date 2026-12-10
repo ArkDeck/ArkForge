@@ -48,21 +48,11 @@ pub fn populate(tree: &mut Tree) {
 
         let (input_json, files) = match &vector.input {
             Input::Literal(literal) => (
-                Json::object(vec![
-                    ("ascii", Json::str(String::from_utf8_lossy(literal))),
-                    ("length", Json::Unsigned(literal.len() as u64)),
-                ]),
+                crate::jobj! {"ascii" => String::from_utf8_lossy(literal), "length" => literal.len() as u64},
                 vec![("input.bin", bytes)],
             ),
             Input::Repeat(byte, count) => (
-                Json::object(vec![
-                    ("repeatByte", Json::Unsigned(*byte as u64)),
-                    ("count", Json::Unsigned(*count as u64)),
-                    (
-                        "note",
-                        Json::str("input is generated, not stored: `count` copies of `repeatByte`"),
-                    ),
-                ]),
+                crate::jobj! {"repeatByte" => *byte as u64, "count" => *count as u64, "note" => "input is generated, not stored: `count` copies of `repeatByte`"},
                 Vec::new(),
             ),
             Input::Cavp {
@@ -70,15 +60,7 @@ pub fn populate(tree: &mut Tree) {
                 len_bits,
                 bytes,
             } => (
-                Json::object(vec![
-                    (
-                        "source",
-                        Json::str("NIST CAVP CAVS 11.0 byte-oriented SHA-256"),
-                    ),
-                    ("file", Json::str(file.clone())),
-                    ("lenBits", Json::Unsigned(*len_bits)),
-                    ("length", Json::Unsigned(bytes.len() as u64)),
-                ]),
+                crate::jobj! {"source" => "NIST CAVP CAVS 11.0 byte-oriented SHA-256", "file" => file.clone(), "lenBits" => Json::Unsigned(*len_bits), "length" => bytes.len() as u64},
                 vec![("input.bin", bytes.clone())],
             ),
         };
@@ -92,7 +74,7 @@ pub fn populate(tree: &mut Tree) {
                 kind: "digest",
                 description: "SHA-256 of the input bytes, lowercase hex.".to_string(),
                 input: input_json,
-                expected: Json::object(vec![("sha256", Json::str(vector.expected.clone()))]),
+                expected: crate::jobj! {"sha256" => vector.expected.clone()},
             },
             files,
         );

@@ -477,36 +477,75 @@ impl<R: Read> Read for CountingHasher<R> {
 /// the properties blob sits at byte 320,762,067 of a 2 GiB `system.img`
 /// (evidence AD-016), so the cap silently produced "no build facts" on every
 /// genuine archive while passing on every fixture small enough to fit under it.
+/// Longest plausible `key="value"\n` prefix across chunk boundaries:
+/// `max_key_len(19) + '='(1) + '"'(1) + MAX_VALUE_LEN(256) + '"'(1) = 278`.
+const SCANNER_TAIL_KEEP: usize = 280;
+
+const BUILD_FACT_NEEDLES: [&[u8]; 3] = [
+    b"const.ohos.fullname=",
+    b"const.product.model=",
+    b"const.product.name=",
+];
+
+const CONST_PREFIX: &[u8; 6] = b"const.";
+
+const CONST_BMH_SHIFT: [usize; 256] = {
+    let mut table = [6usize; 256];
+    table[b'c' as usize] = 5;
+    table[b'o' as usize] = 4;
+    table[b'n' as usize] = 3;
+    table[b's' as usize] = 2;
+    table[b't' as usize] = 1;
+    table
+};
+
 #[derive(Debug)]
 struct BuildFactScanner {
-    tail: Vec<u8>,
+    tail: [u8; SCANNER_TAIL_KEEP],
+    tail_len: usize,
     found: BTreeMap<String, String>,
 }
 
 impl BuildFactScanner {
     fn new() -> Self {
         BuildFactScanner {
-            tail: Vec::new(),
+            tail: [0u8; SCANNER_TAIL_KEEP],
+            tail_len: 0,
             found: BTreeMap::new(),
         }
     }
 
     fn push(&mut self, chunk: &[u8]) {
-        let mut window = std::mem::take(&mut self.tail);
-        window.extend_from_slice(chunk);
-        self.scan(&window, false);
-
-        let keep = MAX_VALUE_LEN
-            + BUILD_FACT_KEYS
-                .iter()
-                .map(|key| key.len())
-                .max()
-                .unwrap_or(0);
-        if window.len() > keep {
-            self.tail = window[window.len() - keep..].to_vec();
-        } else {
-            self.tail = window;
+        if self.found.len() == BUILD_FACT_KEYS.len() || chunk.is_empty() {
+            return;
         }
+        if self.tail_len > 0 {
+            let take = chunk.len().min(SCANNER_TAIL_KEEP);
+            let mut bridge = [0u8; SCANNER_TAIL_KEEP * 2];
+            bridge[..self.tail_len].copy_from_slice(&self.tail[..self.tail_len]);
+            bridge[self.tail_len..self.tail_len + take].copy_from_slice(&chunk[..take]);
+            let bridge_len = self.tail_len + take;
+            self.scan(&bridge[..bridge_len], false);
+            if self.found.len() == BUILD_FACT_KEYS.len() {
+                self.tail_len = 0;
+                return;
+            }
+            if chunk.len() < SCANNER_TAIL_KEEP {
+                let keep = bridge_len.min(SCANNER_TAIL_KEEP);
+                self.tail[..keep].copy_from_slice(&bridge[bridge_len - keep..bridge_len]);
+                self.tail_len = keep;
+                return;
+            }
+        }
+
+        self.scan(chunk, false);
+        if self.found.len() == BUILD_FACT_KEYS.len() {
+            self.tail_len = 0;
+            return;
+        }
+        let keep = chunk.len().min(SCANNER_TAIL_KEEP);
+        self.tail[..keep].copy_from_slice(&chunk[chunk.len() - keep..]);
+        self.tail_len = keep;
     }
 
     /// `at_end_of_member` distinguishes "the value runs to the end of this
@@ -514,33 +553,52 @@ impl BuildFactScanner {
     /// unterminated value is a value split across reads, and recording its
     /// prefix would pin a truncated build string into the manifest.
     fn scan(&mut self, window: &[u8], at_end_of_member: bool) {
-        for key in BUILD_FACT_KEYS {
-            let mut needle = Vec::with_capacity(key.len() + 1);
-            needle.extend_from_slice(key.as_bytes());
-            needle.push(b'=');
-            let mut from = 0usize;
-            while let Some(offset) = find(&window[from..], &needle) {
-                let start = from + offset + needle.len();
-                if let Some(value) = value_after(window, start, at_end_of_member)
-                    && !value.is_empty()
-                    && value.len() <= MAX_VALUE_LEN
-                    && let Ok(text) = std::str::from_utf8(value)
-                {
-                    let text = text.trim();
-                    if !text.is_empty() && text.chars().all(|c| !c.is_control()) {
-                        self.found
-                            .entry(key.to_string())
-                            .or_insert_with(|| text.to_string());
+        if window.len() < CONST_PREFIX.len() {
+            return;
+        }
+        let limit = window.len() - CONST_PREFIX.len();
+        let mut i = 0usize;
+        while i <= limit {
+            let last = window[i + 5];
+            if last != b'.' {
+                i += CONST_BMH_SHIFT[last as usize];
+                continue;
+            }
+            if &window[i..i + 5] == b"const" {
+                let rest = &window[i..];
+                for (key, needle) in BUILD_FACT_KEYS.iter().zip(BUILD_FACT_NEEDLES.iter()) {
+                    if rest.starts_with(needle) {
+                        let start = i + needle.len();
+                        if !self.found.contains_key(*key)
+                            && let Some(value) = value_after(window, start, at_end_of_member)
+                            && !value.is_empty()
+                            && value.len() <= MAX_VALUE_LEN
+                            && let Ok(text) = std::str::from_utf8(value)
+                        {
+                            let text = text.trim();
+                            if !text.is_empty() && text.chars().all(|c| !c.is_control()) {
+                                self.found.insert((*key).to_string(), text.to_string());
+                                if self.found.len() == BUILD_FACT_KEYS.len() {
+                                    return;
+                                }
+                            }
+                        }
+                        break;
                     }
                 }
-                from = start;
+                i += CONST_PREFIX.len();
+            } else {
+                i += 6;
             }
         }
     }
 
     fn finish(mut self) -> BTreeMap<String, String> {
-        let tail = std::mem::take(&mut self.tail);
-        self.scan(&tail, true);
+        if self.found.len() < BUILD_FACT_KEYS.len() && self.tail_len > 0 {
+            let tail = self.tail;
+            let len = self.tail_len;
+            self.scan(&tail[..len], true);
+        }
         self.found
     }
 }
@@ -580,31 +638,6 @@ fn value_after(window: &[u8], start: usize, at_end_of_member: bool) -> Option<&[
         None if at_end_of_member => Some(bounded),
         None => None,
     }
-}
-
-/// First occurrence of `needle` in `haystack`.
-///
-/// Skips on the needle's first byte rather than comparing every window: this
-/// runs over whole multi-gigabyte image members now that the scan is unbounded,
-/// and a naive window compare made that cost visible.
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    let first = needle[0];
-    let last = haystack.len() - needle.len();
-    let mut index = 0usize;
-    while index <= last {
-        let offset = haystack[index..=last]
-            .iter()
-            .position(|byte| *byte == first)?;
-        let candidate = index + offset;
-        if &haystack[candidate..candidate + needle.len()] == needle {
-            return Some(candidate);
-        }
-        index = candidate + 1;
-    }
-    None
 }
 
 #[cfg(test)]

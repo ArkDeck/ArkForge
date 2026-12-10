@@ -53,3 +53,13 @@ ArkForge workspace 不引入任何第三方运行时依赖。以下原语在仓�
 - 生产环境需要 ArkForge 承担高吞吐压缩/解压，仓内实现成为瓶颈且有实测数据；
 - AF-V2 的 durable engine 与 USB transport 证明同步模型不可行；
 - 组织建立了可审计、可 pin、可离线复现的 Rust 依赖供应链。
+
+## 修订记录：2026-12-10 开放受限 `aarch64` SHA-256 硬件指令
+
+> 状态：Accepted（性能修订，不改变零第三方运行时依赖约束）
+
+1. **背景**：730 MiB 固件包 CAS 导入校验与 `dayu200::inspect` 的主要 CPU 瓶颈为纯标量 SHA-256（单核约 200–250 MiB/s），受限 `std::arch::aarch64` 硬件指令可将吞吐量提升一个数量级，且完全来自 Rust 标准库，不引入任何第三方 crate。
+2. **授权范围**：允许在单一隔离文件 `crates/arkforge-core/src/digest/sha256_aarch64.rs` 内使用 `#[target_feature(enable = "sha2")]` ARMv8 Crypto Extension SHA-256 intrinsics，其余全部 `arkforge-core` 源码继续保持 `#![deny(unsafe_code)]`，全仓 `unsafe` 严格受 `cmd/arkforged/tests/architecture_guard.rs` 约束于 `crates/arkforge-usb/src` 与 `crates/arkforge-core/src/digest/sha256_aarch64.rs` 两处审计边界内。
+3. **安全与正确性要求**：
+   - 运行时通过 `std::arch::is_aarch64_feature_detected!("sha2")` 动态检测硬件支持，不支持或非小端 `aarch64` 平台无条件回退到纯安全标量实现 `compress_scalar`；
+   - 必须通过 FIPS 180-4 / NIST CAVP 一致性夹具（`AF-CONF-SHA256-*`）及随机长度/分片差分属性测试，证明硬件路径与纯标量参考实现 `sha256_scalar` 逐字节完全一致。

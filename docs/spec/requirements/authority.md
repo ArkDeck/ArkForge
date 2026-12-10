@@ -31,20 +31,22 @@ binding. A snapshot that is merely echoed back proves nothing.
 
 ### AF-AUTH-003 — continuity is checked before the clock
 status: normative
-tests: [AF-CONF-ADMISSION-003..015]
+tests: [AF-CONF-ADMISSION-003..016]
 
 Freshness is evaluated in this order, first failure wins: detach observed →
 transport session digest differs (including present→absent) → device facts →
-provider facts → toolchain facts → artifact facts → wall-clock deadline.
+provider facts → toolchain facts → artifact facts → wall-clock window
+(`capturedAtEpochMs <= now < freshnessDeadlineEpochMs`).
 
 ### AF-AUTH-004 — stale is not broken
 status: normative
-tests: [AF-CONF-ADMISSION-004, AF-CONF-ADMISSION-005]
+tests: [AF-CONF-ADMISSION-004, AF-CONF-ADMISSION-005, AF-CONF-ADMISSION-016]
 
-When continuity holds and `now >= freshnessDeadlineEpochMs`, the verdict is
-`staleSnapshot`: the daemon MUST take a new snapshot and ask again, MUST NOT
-consume the authority's answer, and MUST NOT charge a destructive budget or
-blame the device.
+When continuity holds and either `now < capturedAtEpochMs` (backward wall-clock
+step) or `now >= freshnessDeadlineEpochMs`, the verdict is `staleSnapshot`
+(with `elapsedMs = now.saturating_sub(capturedAtEpochMs)`): the daemon MUST
+take a new snapshot and ask again, MUST NOT consume the authority's answer, and
+MUST NOT charge a destructive budget or blame the device.
 
 ### AF-AUTH-005 — broken continuity means zero dispatch
 status: normative
@@ -59,7 +61,8 @@ source: cmd/arkforged/src/jobs.rs SNAPSHOT_LIFETIME_MS, StepAdmissionSnapshot::i
 tests: []
 
 The reference daemon publishes `snapshotLifetimeMs = 60000` and treats a
-snapshot as fresh while `now < observedAtEpochMs + snapshotLifetimeMs`; an
+snapshot as fresh while `observedAtEpochMs <= now < observedAtEpochMs +
+snapshotLifetimeMs`; a backward clock step (`now < observedAtEpochMs`) or an
 overflowing sum is never fresh. The value is a per-step budget, not a global
 constant a spec revision may tighten without hardware evidence
 (architecture.md §8.3).

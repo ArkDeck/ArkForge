@@ -44,41 +44,18 @@ pub enum IdentityEvidenceStrength {
     ProtocolConfirmed,
 }
 
-impl IdentityEvidenceStrength {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            IdentityEvidenceStrength::ClassOnly => "classOnly",
-            IdentityEvidenceStrength::SerialAsserted => "serialAsserted",
-            IdentityEvidenceStrength::SerialAndTopology => "serialAndTopology",
-            IdentityEvidenceStrength::ProtocolConfirmed => "protocolConfirmed",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "classOnly" => Some(IdentityEvidenceStrength::ClassOnly),
-            "serialAsserted" => Some(IdentityEvidenceStrength::SerialAsserted),
-            "serialAndTopology" => Some(IdentityEvidenceStrength::SerialAndTopology),
-            "protocolConfirmed" => Some(IdentityEvidenceStrength::ProtocolConfirmed),
-            _ => None,
-        }
-    }
-}
-
-impl CanonicalCbor for IdentityEvidenceStrength {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
-    }
-}
+arkforge_core::string_enum!(cbor IdentityEvidenceStrength {
+    ClassOnly => "classOnly",
+    SerialAsserted => "serialAsserted",
+    SerialAndTopology => "serialAndTopology",
+    ProtocolConfirmed => "protocolConfirmed",
+});
 
 /// What the device said its serial is, and how much that is worth.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SerialEvidence {
-    /// The device reports no serial at all — common in loader modes.
     Absent,
-    /// A serial string was read from the descriptor.
     Descriptor { digest: Sha256Digest },
-    /// A unique identifier came back from the protocol itself.
     ProtocolUnique { digest: Sha256Digest },
 }
 
@@ -95,20 +72,12 @@ impl SerialEvidence {
 
 impl CanonicalCbor for SerialEvidence {
     fn to_cbor(&self) -> CborValue {
-        match self {
-            SerialEvidence::Absent => CborValue::map(vec![
-                ("kind", CborValue::text("absent")),
-                ("digest", CborValue::Null),
-            ]),
-            SerialEvidence::Descriptor { digest } => CborValue::map(vec![
-                ("kind", CborValue::text("descriptor")),
-                ("digest", digest.to_cbor()),
-            ]),
-            SerialEvidence::ProtocolUnique { digest } => CborValue::map(vec![
-                ("kind", CborValue::text("protocolUnique")),
-                ("digest", digest.to_cbor()),
-            ]),
-        }
+        let kind = match self {
+            SerialEvidence::Absent => "absent",
+            SerialEvidence::Descriptor { .. } => "descriptor",
+            SerialEvidence::ProtocolUnique { .. } => "protocolUnique",
+        };
+        arkforge_core::cbor_map! { "kind" => kind, "digest" => self.digest() }
     }
 }
 
@@ -121,10 +90,7 @@ pub struct ProtocolIdentityFact {
 
 impl CanonicalCbor for ProtocolIdentityFact {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("key", self.key.to_cbor()),
-            ("value", CborValue::text(self.value.clone())),
-        ])
+        arkforge_core::cbor_map! { "key" => self.key, "value" => self.value }
     }
 }
 
@@ -137,10 +103,7 @@ pub struct ProviderCandidateRef {
 
 impl CanonicalCbor for ProviderCandidateRef {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("providerId", self.provider_id.to_cbor()),
-            ("confidence", self.confidence.to_cbor()),
-        ])
+        arkforge_core::cbor_map! { "providerId" => self.provider_id, "confidence" => self.confidence }
     }
 }
 
@@ -178,28 +141,21 @@ impl DeviceObservation {
     /// identity merely because the clock advanced. This is the digest carried
     /// by an admission permit and compared again immediately before dispatch.
     pub fn admission_facts_digest(&self) -> Result<Sha256Digest, CborError> {
-        let facts = CborValue::map(vec![
-            ("mode", self.mode.to_cbor()),
-            ("topologyDigest", self.topology_digest.to_cbor()),
-            ("descriptorDigest", self.descriptor_digest.to_cbor()),
-            ("serialEvidence", self.serial_evidence.to_cbor()),
-            (
-                "protocolIdentity",
-                CborValue::array(self.protocol_identity.iter().map(|f| f.to_cbor()).collect()),
-            ),
-            ("identityStrength", self.identity_strength.to_cbor()),
-            (
-                "malformedDescriptor",
-                CborValue::Bool(self.malformed_descriptor),
-            ),
-        ]);
+        let facts = arkforge_core::cbor_map! {
+            "mode" => self.mode,
+            "topologyDigest" => self.topology_digest,
+            "descriptorDigest" => self.descriptor_digest,
+            "serialEvidence" => self.serial_evidence,
+            "protocolIdentity" => self.protocol_identity,
+            "identityStrength" => self.identity_strength,
+            "malformedDescriptor" => self.malformed_descriptor,
+        };
         Ok(digest_in_domain(
             Domain::AdmissionDeviceFacts,
             &facts.to_canonical_bytes()?,
         ))
     }
 
-    /// Whether this observation is stable enough to compare identities against.
     pub fn is_stable(&self) -> bool {
         !self.malformed_descriptor
     }
@@ -207,35 +163,18 @@ impl DeviceObservation {
 
 impl CanonicalCbor for DeviceObservation {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("observationId", self.observation_id.to_cbor()),
-            (
-                "observedAtEpochMs",
-                CborValue::Unsigned(self.observed_at_epoch_ms),
-            ),
-            ("mode", self.mode.to_cbor()),
-            ("topologyDigest", self.topology_digest.to_cbor()),
-            ("descriptorDigest", self.descriptor_digest.to_cbor()),
-            ("serialEvidence", self.serial_evidence.to_cbor()),
-            (
-                "protocolIdentity",
-                CborValue::array(self.protocol_identity.iter().map(|f| f.to_cbor()).collect()),
-            ),
-            (
-                "providerCandidates",
-                CborValue::array(
-                    self.provider_candidates
-                        .iter()
-                        .map(|c| c.to_cbor())
-                        .collect(),
-                ),
-            ),
-            ("identityStrength", self.identity_strength.to_cbor()),
-            (
-                "malformedDescriptor",
-                CborValue::Bool(self.malformed_descriptor),
-            ),
-        ])
+        arkforge_core::cbor_map! {
+            "observationId" => self.observation_id,
+            "observedAtEpochMs" => self.observed_at_epoch_ms,
+            "mode" => self.mode,
+            "topologyDigest" => self.topology_digest,
+            "descriptorDigest" => self.descriptor_digest,
+            "serialEvidence" => self.serial_evidence,
+            "protocolIdentity" => self.protocol_identity,
+            "providerCandidates" => self.provider_candidates,
+            "identityStrength" => self.identity_strength,
+            "malformedDescriptor" => self.malformed_descriptor,
+        }
     }
 }
 

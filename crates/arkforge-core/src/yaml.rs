@@ -80,16 +80,16 @@ fn error(line: usize, message: impl Into<String>) -> YamlError {
     }
 }
 
-#[derive(Debug, Clone)]
-struct Line {
+#[derive(Debug, Clone, Copy)]
+struct Line<'a> {
     number: usize,
     indent: usize,
-    content: String,
+    content: &'a str,
 }
 
 /// Parses a document in the accepted subset.
 pub fn parse(source: &str) -> Result<YamlValue, YamlError> {
-    let mut lines = Vec::new();
+    let mut lines = Vec::with_capacity(source.len() / 24);
     for (index, raw) in source.lines().enumerate() {
         let number = index + 1;
         if raw.contains('\t') {
@@ -98,8 +98,17 @@ pub fn parse(source: &str) -> Result<YamlValue, YamlError> {
         let indent = raw.len() - raw.trim_start_matches(' ').len();
         let content = strip_comment(&raw[indent..]);
         let content = content.trim_end();
-        if content.is_empty() || content == "---" {
+        if content.is_empty() {
             continue;
+        }
+        if content == "---" {
+            if lines.is_empty() && indent == 0 {
+                continue;
+            }
+            return Err(error(
+                number,
+                "multi-document markers are not permitted in a profile",
+            ));
         }
         if contains_yaml_indirection(content) {
             return Err(error(
@@ -110,7 +119,7 @@ pub fn parse(source: &str) -> Result<YamlValue, YamlError> {
         lines.push(Line {
             number,
             indent,
-            content: content.to_string(),
+            content,
         });
     }
     if lines.is_empty() {
@@ -132,6 +141,9 @@ pub fn parse(source: &str) -> Result<YamlValue, YamlError> {
 /// quoted scalar or an ordinary word such as `a&b`.
 fn contains_yaml_indirection(text: &str) -> bool {
     let bytes = text.as_bytes();
+    if !bytes.iter().any(|&b| matches!(b, b'&' | b'*' | b'!')) {
+        return false;
+    }
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
@@ -160,12 +172,24 @@ fn contains_yaml_indirection(text: &str) -> bool {
     false
 }
 
-/// Removes a trailing `# comment`, respecting quoted scalars.
+/// Removes a trailing `# comment`, respecting quoted scalars and `\"` escapes.
 fn strip_comment(text: &str) -> &str {
     let bytes = text.as_bytes();
+    if !bytes.contains(&b'#') {
+        return text;
+    }
     let mut in_single = false;
     let mut in_double = false;
-    for (index, byte) in bytes.iter().enumerate() {
+    let mut escaped = false;
+    for (index, byte) in bytes.iter().copied().enumerate() {
+        if in_double && escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double && byte == b'\\' {
+            escaped = true;
+            continue;
+        }
         match byte {
             b'\'' if !in_double => in_single = !in_single,
             b'"' if !in_single => in_double = !in_double,
@@ -187,7 +211,7 @@ fn strip_comment(text: &str) -> &str {
 const MAX_DEPTH: usize = 64;
 
 fn parse_block(
-    lines: &[Line],
+    lines: &[Line<'_>],
     cursor: &mut usize,
     indent: usize,
     depth: usize,
@@ -207,7 +231,7 @@ fn parse_block(
 }
 
 fn parse_mapping(
-    lines: &[Line],
+    lines: &[Line<'_>],
     cursor: &mut usize,
     indent: usize,
     depth: usize,
@@ -231,7 +255,7 @@ fn parse_mapping(
             ));
         }
 
-        let (key, rest) = split_key(&line.content, line.number)?;
+        let (key, rest) = split_key(line.content, line.number)?;
         if entries.iter().any(|(existing, _)| existing == &key) {
             return Err(error(line.number, format!("duplicate key {key:?}")));
         }
@@ -252,7 +276,7 @@ fn parse_mapping(
 }
 
 fn parse_sequence(
-    lines: &[Line],
+    lines: &[Line<'_>],
     cursor: &mut usize,
     indent: usize,
     depth: usize,
@@ -273,8 +297,8 @@ fn parse_sequence(
             break;
         }
 
-        let inline = line.content[1..].trim_start().to_string();
-        let item_column = indent + (line.content.len() - line.content[1..].trim_start().len());
+        let inline = line.content[1..].trim_start();
+        let item_column = indent + (line.content.len() - inline.len());
         *cursor += 1;
 
         if inline.is_empty() {
@@ -288,7 +312,7 @@ fn parse_sequence(
         }
 
         // `- key: value` starts a mapping whose first key sits on this line.
-        if let Some((key, rest)) = try_split_key(&inline) {
+        if let Some((key, rest)) = try_split_key(inline) {
             let mut entries: Vec<(String, YamlValue)> = Vec::new();
             let value = if rest.is_empty() {
                 let child_indent = lines.get(*cursor).map(|next| next.indent);
@@ -308,7 +332,7 @@ fn parse_sequence(
                 if continuation.content.starts_with("- ") {
                     break;
                 }
-                let (key, rest) = split_key(&continuation.content, continuation.number)?;
+                let (key, rest) = split_key(continuation.content, continuation.number)?;
                 if entries.iter().any(|(existing, _)| existing == &key) {
                     return Err(error(continuation.number, format!("duplicate key {key:?}")));
                 }
@@ -329,7 +353,7 @@ fn parse_sequence(
             }
             items.push(YamlValue::Mapping(entries));
         } else {
-            items.push(parse_inline_scalar(&inline, line.number)?);
+            items.push(parse_inline_scalar(inline, line.number)?);
         }
     }
     Ok(YamlValue::Sequence(items))
@@ -344,7 +368,16 @@ fn try_split_key(content: &str) -> Option<(String, &str)> {
     let bytes = content.as_bytes();
     let mut in_single = false;
     let mut in_double = false;
-    for (index, byte) in bytes.iter().enumerate() {
+    let mut escaped = false;
+    for (index, byte) in bytes.iter().copied().enumerate() {
+        if in_double && escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double && byte == b'\\' {
+            escaped = true;
+            continue;
+        }
         match byte {
             b'\'' if !in_double => in_single = !in_single,
             b'"' if !in_single => in_double = !in_double,
@@ -355,7 +388,7 @@ fn try_split_key(content: &str) -> Option<(String, &str)> {
                     if key.is_empty() {
                         return None;
                     }
-                    let key = unquote_simple(key);
+                    let key = unquote_simple(key).ok()?;
                     return Some((key, content[index + 1..].trim()));
                 }
             }
@@ -365,17 +398,49 @@ fn try_split_key(content: &str) -> Option<(String, &str)> {
     None
 }
 
-fn unquote_simple(text: &str) -> String {
+fn unquote_simple(text: &str) -> Result<String, &'static str> {
     let trimmed = text.trim();
-    if trimmed.len() >= 2 {
-        let bytes = trimmed.as_bytes();
-        if (bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
-            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\'')
-        {
-            return trimmed[1..trimmed.len() - 1].to_string();
+    let bytes = trimmed.as_bytes();
+    if let Some(&first) = bytes.first()
+        && (first == b'"' || first == b'\'')
+    {
+        if bytes.len() < 2 || bytes[bytes.len() - 1] != first {
+            return Err("unterminated quoted scalar");
         }
+        if first == b'"' {
+            // Ensure no unescaped `"` occurs before the closing quote.
+            let mut escaped = false;
+            for &b in &bytes[1..bytes.len() - 1] {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    return Err("unescaped quote inside double-quoted scalar");
+                }
+            }
+            if escaped {
+                return Err("unterminated escape in double-quoted scalar");
+            }
+        } else {
+            // In YAML single-quoted scalars, '' is a valid escaped apostrophe
+            // (left verbatim per AF-YAML-005); reject only an unpaired quote.
+            let inner = &bytes[1..bytes.len() - 1];
+            let mut i = 0;
+            while i < inner.len() {
+                if inner[i] == b'\'' {
+                    if inner.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    return Err("unescaped quote inside single-quoted scalar");
+                }
+                i += 1;
+            }
+        }
+        return Ok(trimmed[1..trimmed.len() - 1].to_string());
     }
-    trimmed.to_string()
+    Ok(trimmed.to_string())
 }
 
 fn parse_inline_scalar(text: &str, line: usize) -> Result<YamlValue, YamlError> {
@@ -406,14 +471,18 @@ fn parse_inline_scalar(text: &str, line: usize) -> Result<YamlValue, YamlError> 
             if part.is_empty() {
                 return Err(error(line, "empty item in flow sequence"));
             }
-            items.push(YamlValue::Scalar(unquote_simple(part)));
+            items.push(YamlValue::Scalar(
+                unquote_simple(part).map_err(|msg| error(line, msg))?,
+            ));
         }
         return Ok(YamlValue::Sequence(items));
     }
     if text == "null" || text == "~" {
         return Ok(YamlValue::Null);
     }
-    Ok(YamlValue::Scalar(unquote_simple(text)))
+    Ok(YamlValue::Scalar(
+        unquote_simple(text).map_err(|msg| error(line, msg))?,
+    ))
 }
 
 fn split_flow_items(inner: &str, line: usize) -> Result<Vec<&str>, YamlError> {
@@ -422,11 +491,20 @@ fn split_flow_items(inner: &str, line: usize) -> Result<Vec<&str>, YamlError> {
     let mut start = 0usize;
     let mut in_single = false;
     let mut in_double = false;
-    for (index, byte) in bytes.iter().enumerate() {
+    let mut escaped = false;
+    for (index, byte) in bytes.iter().copied().enumerate() {
+        if in_double && escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double && byte == b'\\' {
+            escaped = true;
+            continue;
+        }
         match byte {
             b'\'' if !in_double => in_single = !in_single,
             b'"' if !in_single => in_double = !in_double,
-            b'[' | b'{' if !in_single && !in_double => {
+            b'[' | b'{' | b']' | b'}' if !in_single && !in_double => {
                 return Err(error(line, "nested flow collections are not permitted"));
             }
             b',' if !in_single && !in_double => {
@@ -435,6 +513,9 @@ fn split_flow_items(inner: &str, line: usize) -> Result<Vec<&str>, YamlError> {
             }
             _ => {}
         }
+    }
+    if in_single || in_double {
+        return Err(error(line, "unterminated quoted scalar in flow sequence"));
     }
     items.push(&inner[start..]);
     Ok(items)

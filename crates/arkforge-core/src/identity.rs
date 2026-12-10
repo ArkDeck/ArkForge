@@ -68,11 +68,7 @@ pub struct ProviderIdentity {
 
 impl CanonicalCbor for ProviderIdentity {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("id", self.id.to_cbor()),
-            ("version", self.version.to_cbor()),
-            ("implementationDigest", self.implementation_digest.to_cbor()),
-        ])
+        crate::cbor_map! { "id" => self.id, "version" => self.version, "implementationDigest" => self.implementation_digest }
     }
 }
 
@@ -85,11 +81,7 @@ pub struct DeviceProfileIdentity {
 
 impl CanonicalCbor for DeviceProfileIdentity {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("id", self.id.to_cbor()),
-            ("version", self.version.to_cbor()),
-            ("digest", self.digest.to_cbor()),
-        ])
+        crate::cbor_map! { "id" => self.id, "version" => self.version, "digest" => self.digest }
     }
 }
 
@@ -102,10 +94,7 @@ pub struct ArtifactFormat {
 
 impl CanonicalCbor for ArtifactFormat {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("id", self.id.to_cbor()),
-            ("version", self.version.to_cbor()),
-        ])
+        crate::cbor_map! { "id" => self.id, "version" => self.version }
     }
 }
 
@@ -113,99 +102,55 @@ impl CanonicalCbor for ArtifactFormat {
 pub struct ArtifactIdentity {
     pub artifact_id: OpaqueId,
     pub format: ArtifactFormat,
-    /// SHA-256 of the imported bytes as a whole.
     pub content_digest: Sha256Digest,
     pub size_bytes: u64,
-    /// Digest of the parsed manifest, so a re-parse that yields different facts
-    /// invalidates the plan even when the bytes are identical.
     pub manifest_digest: Sha256Digest,
 }
 
 impl CanonicalCbor for ArtifactIdentity {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("artifactId", self.artifact_id.to_cbor()),
-            ("format", self.format.to_cbor()),
-            ("contentDigest", self.content_digest.to_cbor()),
-            ("sizeBytes", CborValue::Unsigned(self.size_bytes)),
-            ("manifestDigest", self.manifest_digest.to_cbor()),
-        ])
+        crate::cbor_map! {
+            "artifactId" => self.artifact_id,
+            "format" => self.format,
+            "contentDigest" => self.content_digest,
+            "sizeBytes" => self.size_bytes,
+            "manifestDigest" => self.manifest_digest,
+        }
     }
 }
 
 /// The backend a provider dispatches through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ToolchainKind {
-    /// A pinned vendor executable invoked with a closed argument vocabulary.
-    ///
-    /// Retired by NRU-004 (`c049a11`): nothing in production constructs this
-    /// variant any more — the vendor runtime is gone and the shipping backend
-    /// is `NativeProtocol`. It stays in the vocabulary so historical plans
-    /// and maturity keys that named `fixedTool` still decode; a plan carrying
-    /// it is refused at startExecution by the toolchain-digest comparison.
     FixedTool,
-    /// A protocol implemented inside ArkForge.
     NativeProtocol,
-    /// A recorded transcript replayed instead of touching hardware. Never
-    /// ProductionVerified — it exists so contract tests can run without a
-    /// device, and its presence in a plan marks that plan non-executable.
     Replay,
 }
 
-impl ToolchainKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ToolchainKind::FixedTool => "fixedTool",
-            ToolchainKind::NativeProtocol => "nativeProtocol",
-            ToolchainKind::Replay => "replay",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "fixedTool" => Some(ToolchainKind::FixedTool),
-            "nativeProtocol" => Some(ToolchainKind::NativeProtocol),
-            "replay" => Some(ToolchainKind::Replay),
-            _ => None,
-        }
-    }
-}
+crate::string_enum!(cbor ToolchainKind {
+    FixedTool => "fixedTool",
+    NativeProtocol => "nativeProtocol",
+    Replay => "replay",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolchainIdentity {
     pub id: OpaqueId,
     pub kind: ToolchainKind,
     pub version: Version,
-    /// SHA-256 of the executable or of the native backend build.
-    ///
-    /// This is the discriminator: two builds of the same source are two
-    /// toolchains, and the maturity key treats them as such.
     pub backend_digest: Sha256Digest,
-    /// Where the source came from, when it is known — an upstream commit, a
-    /// tag, a package revision.
-    ///
-    /// Not a substitute for the digest and never compared instead of it. It
-    /// exists because a receipt that says only `038a8a0e…` cannot tell a reader
-    /// *which* build that was, and on a host that carries several builds of one
-    /// upstream commit that is the question a reader actually has (AD-010).
     pub upstream_ref: Option<String>,
 }
 
 impl CanonicalCbor for ToolchainIdentity {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("id", self.id.to_cbor()),
-            ("kind", CborValue::text(self.kind.as_str())),
-            ("version", self.version.to_cbor()),
-            ("backendDigest", self.backend_digest.to_cbor()),
-            (
-                "upstreamRef",
-                match &self.upstream_ref {
-                    Some(reference) => CborValue::text(reference.clone()),
-                    None => CborValue::Null,
-                },
-            ),
-        ])
+        crate::cbor_map! {
+            "id" => self.id,
+            "kind" => self.kind,
+            "version" => self.version,
+            "backendDigest" => self.backend_digest,
+            "upstreamRef" => self.upstream_ref,
+        }
     }
 }
 
@@ -242,10 +187,7 @@ impl HostPlatform {
 
 impl CanonicalCbor for HostPlatform {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("os", self.os.to_cbor()),
-            ("arch", self.arch.to_cbor()),
-        ])
+        crate::cbor_map! { "os" => self.os, "arch" => self.arch }
     }
 }
 
@@ -269,15 +211,15 @@ impl MaturityKey {
 
 impl CanonicalCbor for MaturityKey {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("provider", self.provider.to_cbor()),
-            ("profile", self.profile.to_cbor()),
-            ("artifactFormat", self.artifact_format.to_cbor()),
-            ("toolchain", self.toolchain.to_cbor()),
-            ("hostPlatform", self.host_platform.to_cbor()),
-            ("driverFactsDigest", self.driver_facts_digest.to_cbor()),
-            ("evidenceSetDigest", self.evidence_set_digest.to_cbor()),
-        ])
+        crate::cbor_map! {
+            "provider" => self.provider,
+            "profile" => self.profile,
+            "artifactFormat" => self.artifact_format,
+            "toolchain" => self.toolchain,
+            "hostPlatform" => self.host_platform,
+            "driverFactsDigest" => self.driver_facts_digest,
+            "evidenceSetDigest" => self.evidence_set_digest,
+        }
     }
 }
 
@@ -385,28 +327,11 @@ impl MaturityState {
 
 impl CanonicalCbor for MaturityState {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("state", CborValue::text(self.as_str())),
-            (
-                "blocker",
-                match self.blocker() {
-                    Some(text) => CborValue::text(text),
-                    None => CborValue::Null,
-                },
-            ),
-            // Named in the digest, not just in the struct. A plan seals its
-            // maturity, so a campaign run's plan digest differs from the
-            // digest the same inputs would produce under
-            // `ProductionVerified` — which is what stops one run's receipts
-            // from being presented as the other's.
-            (
-                "campaign",
-                match self.campaign() {
-                    Some(text) => CborValue::text(text),
-                    None => CborValue::Null,
-                },
-            ),
-        ])
+        crate::cbor_map! {
+            "state" => self.as_str(),
+            "blocker" => self.blocker(),
+            "campaign" => self.campaign(),
+        }
     }
 }
 

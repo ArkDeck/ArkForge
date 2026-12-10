@@ -29,67 +29,24 @@ pub enum VerificationStrength {
     FullHash,
 }
 
-impl VerificationStrength {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            VerificationStrength::SemanticOnly => "semanticOnly",
-            VerificationStrength::PrefixHash => "prefixHash",
-            VerificationStrength::SampledRanges => "sampledRanges",
-            VerificationStrength::FullHash => "fullHash",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "semanticOnly" => Some(VerificationStrength::SemanticOnly),
-            "prefixHash" => Some(VerificationStrength::PrefixHash),
-            "sampledRanges" => Some(VerificationStrength::SampledRanges),
-            "fullHash" => Some(VerificationStrength::FullHash),
-            _ => None,
-        }
-    }
-}
-
-impl CanonicalCbor for VerificationStrength {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
-    }
-}
+crate::string_enum!(cbor VerificationStrength {
+    SemanticOnly => "semanticOnly",
+    PrefixHash => "prefixHash",
+    SampledRanges => "sampledRanges",
+    FullHash => "fullHash",
+});
 
 /// How much of the medium the read path can actually see.
-///
-/// `CharacterizeAtRuntime` is what a Profile declares: the window size is a
-/// measured fact of the session, never a Profile constant (architecture.md 16.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadDomainDeclaration {
-    /// The read face is known to reach the whole medium.
     Full,
-    /// The read face must be characterized at the start of every execution.
     CharacterizeAtRuntime,
 }
 
-impl ReadDomainDeclaration {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ReadDomainDeclaration::Full => "full",
-            ReadDomainDeclaration::CharacterizeAtRuntime => "characterize-at-runtime",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "full" => Some(ReadDomainDeclaration::Full),
-            "characterize-at-runtime" => Some(ReadDomainDeclaration::CharacterizeAtRuntime),
-            _ => None,
-        }
-    }
-}
-
-impl CanonicalCbor for ReadDomainDeclaration {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
-    }
-}
+crate::string_enum!(cbor ReadDomainDeclaration {
+    Full => "full",
+    CharacterizeAtRuntime => "characterize-at-runtime",
+});
 
 /// A measured read domain for one session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,14 +81,12 @@ impl MeasuredReadDomain {
 impl CanonicalCbor for MeasuredReadDomain {
     fn to_cbor(&self) -> CborValue {
         match self {
-            MeasuredReadDomain::Full => CborValue::map(vec![
-                ("domain", CborValue::text("full")),
-                ("detail", CborValue::Null),
-            ]),
-            MeasuredReadDomain::Windowed { detail } => CborValue::map(vec![
-                ("domain", CborValue::text("windowed")),
-                ("detail", CborValue::text(detail.clone())),
-            ]),
+            MeasuredReadDomain::Full => {
+                crate::cbor_map! { "domain" => "full", "detail" => CborValue::Null }
+            }
+            MeasuredReadDomain::Windowed { detail } => {
+                crate::cbor_map! { "domain" => "windowed", "detail" => detail }
+            }
         }
     }
 }
@@ -194,111 +149,77 @@ impl VerificationOutcome {
 impl CanonicalCbor for VerificationOutcome {
     fn to_cbor(&self) -> CborValue {
         match self {
-            VerificationOutcome::Verified { strength, range } => CborValue::map(vec![
-                ("outcome", CborValue::text("verified")),
-                ("strength", strength.to_cbor()),
-                ("range", range.to_cbor()),
-            ]),
+            VerificationOutcome::Verified { strength, range } => {
+                crate::cbor_map! { "outcome" => "verified", "strength" => strength, "range" => range }
+            }
             VerificationOutcome::TypedSkip {
                 range,
                 reason,
                 detail,
-            } => CborValue::map(vec![
-                ("outcome", CborValue::text("typedSkip")),
-                ("range", range.to_cbor()),
-                ("reason", CborValue::text(reason.as_str())),
-                ("detail", CborValue::text(detail.clone())),
-            ]),
+            } => {
+                crate::cbor_map! { "outcome" => "typedSkip", "range" => range, "reason" => reason.as_str(), "detail" => detail }
+            }
             VerificationOutcome::Failed {
                 range,
                 classification,
-            } => CborValue::map(vec![
-                ("outcome", CborValue::text("failed")),
-                ("range", range.to_cbor()),
-                ("classification", CborValue::text(classification.as_str())),
-            ]),
+            } => {
+                crate::cbor_map! { "outcome" => "failed", "range" => range, "classification" => classification.as_str() }
+            }
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TypedSkipReason {
-    /// The declared range lies outside the measured read window.
     OutsideReadDomain,
-    /// The Profile declares this target unreachable by readback at any strength.
     ProfileDeclaresUnreachable,
 }
 
-impl TypedSkipReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TypedSkipReason::OutsideReadDomain => "skipped-lba-read-window",
-            TypedSkipReason::ProfileDeclaresUnreachable => "profile-declares-unreachable",
-        }
-    }
-}
+crate::string_enum!(TypedSkipReason {
+    OutsideReadDomain => "skipped-lba-read-window",
+    ProfileDeclaresUnreachable => "profile-declares-unreachable",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FailureClassification {
-    /// Content read back and did not match. An honest mismatch.
     ContentMismatch,
-    /// The range read back as erased-medium filler inside a read domain that
-    /// covers it: the write did not land. Reported under its own name so it is
-    /// never confused with a content mismatch, and never re-derived from a
-    /// read outside the window.
     ErasedMediumFiller,
 }
 
-impl FailureClassification {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            FailureClassification::ContentMismatch => "content-mismatch",
-            FailureClassification::ErasedMediumFiller => "erased-medium-filler",
-        }
-    }
-}
+crate::string_enum!(FailureClassification {
+    ContentMismatch => "content-mismatch",
+    ErasedMediumFiller => "erased-medium-filler",
+});
 
 /// What a Profile declares about verifying one target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetVerificationDeclaration {
-    /// The strongest claim this target can support when the read domain covers
-    /// it. A Profile may not declare readback strength for a target the read
-    /// domain cannot reach (architecture.md 18.3).
     pub max_strength_when_readable: VerificationStrength,
-    /// What stands in when the read domain does not cover the target.
     pub fallback: VerificationFallback,
 }
 
 /// The evidence that carries a target when readback cannot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VerificationFallback {
-    /// The write protocol's own completion semantics were observed.
     pub write_completion_semantics: bool,
-    /// A booted-device build/model postflight covers this target.
     pub build_postflight: bool,
 }
 
 impl CanonicalCbor for VerificationFallback {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            (
-                "writeCompletionSemantics",
-                CborValue::Bool(self.write_completion_semantics),
-            ),
-            ("buildPostflight", CborValue::Bool(self.build_postflight)),
-        ])
+        crate::cbor_map! {
+            "writeCompletionSemantics" => self.write_completion_semantics,
+            "buildPostflight" => self.build_postflight,
+        }
     }
 }
 
 impl CanonicalCbor for TargetVerificationDeclaration {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            (
-                "maxStrengthWhenReadable",
-                self.max_strength_when_readable.to_cbor(),
-            ),
-            ("fallback", self.fallback.to_cbor()),
-        ])
+        crate::cbor_map! {
+            "maxStrengthWhenReadable" => self.max_strength_when_readable,
+            "fallback" => self.fallback,
+        }
     }
 }
 

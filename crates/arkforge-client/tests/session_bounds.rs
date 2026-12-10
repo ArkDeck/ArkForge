@@ -33,11 +33,16 @@ impl Drop for TempRoot {
     }
 }
 
-/// Acknowledges one session on `channel`, reads one request and stays silent.
-fn silent_daemon(root: &TempRoot, channel: LocalChannel) -> std::thread::JoinHandle<()> {
+/// Acknowledges one session on `channel`, reads one request and stays silent
+/// until signaled to shut down (or 3 seconds elapse).
+fn silent_daemon(
+    root: &TempRoot,
+    channel: LocalChannel,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
     let endpoint = LocalEndpoint::for_runtime(&root.0, channel);
     let mut listener = LocalListener::bind(&endpoint).unwrap();
-    std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
         let mut stream = listener.accept().unwrap();
         let hello = Hello::decode(&read_frame(&mut stream).unwrap().unwrap()).unwrap();
         let ack = HelloAck {
@@ -53,14 +58,15 @@ fn silent_daemon(root: &TempRoot, channel: LocalChannel) -> std::thread::JoinHan
         };
         write_frame(&mut stream, &ack.encode()).unwrap();
         let _request = read_frame(&mut stream).unwrap();
-        std::thread::sleep(Duration::from_secs(3));
-    })
+        let _ = rx.recv_timeout(Duration::from_secs(3));
+    });
+    (tx, handle)
 }
 
 #[test]
 fn a_bounded_controller_session_does_not_wait_on_a_silent_daemon() {
     let root = TempRoot::new("controller-bound");
-    let daemon = silent_daemon(&root, LocalChannel::Controller);
+    let (stop, daemon) = silent_daemon(&root, LocalChannel::Controller);
     let mut controller =
         ControllerClient::connect_with_read_timeout(&root.0, Duration::from_millis(300)).unwrap();
     assert!(!controller.runtime_info().execution_ready);
@@ -72,13 +78,14 @@ fn a_bounded_controller_session_does_not_wait_on_a_silent_daemon() {
     let error = controller.device_list().unwrap_err();
     assert_eq!(error.code, "CONTROLLER_IO_FAILED");
     assert!(started.elapsed() < Duration::from_secs(2));
+    drop(stop);
     daemon.join().unwrap();
 }
 
 #[test]
 fn a_bounded_public_session_does_not_wait_on_a_silent_daemon() {
     let root = TempRoot::new("public-bound");
-    let daemon = silent_daemon(&root, LocalChannel::Public);
+    let (stop, daemon) = silent_daemon(&root, LocalChannel::Public);
     let mut public = PublicClient::connect(&root.0).unwrap();
     public
         .set_timeout(Some(Duration::from_millis(300)))
@@ -87,6 +94,7 @@ fn a_bounded_public_session_does_not_wait_on_a_silent_daemon() {
     let error = public.device_list().unwrap_err();
     assert_eq!(error.code, "IPC_IO_FAILED");
     assert!(started.elapsed() < Duration::from_secs(2));
+    drop(stop);
     daemon.join().unwrap();
 }
 

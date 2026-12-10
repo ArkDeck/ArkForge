@@ -10,21 +10,17 @@ const SUITE: &str = "strict-yaml";
 
 fn value_json(value: &YamlValue) -> Json {
     match value {
-        YamlValue::Scalar(text) => Json::object(vec![("scalar", Json::str(text.clone()))]),
+        YamlValue::Scalar(text) => crate::jobj! {"scalar" => text.clone()},
         YamlValue::Null => Json::str("null"),
-        YamlValue::Sequence(items) => Json::object(vec![(
-            "sequence",
-            Json::Array(items.iter().map(value_json).collect()),
-        )]),
-        YamlValue::Mapping(entries) => Json::object(vec![(
-            "mapping",
-            Json::Array(
-                entries
-                    .iter()
-                    .map(|(k, v)| Json::Array(vec![Json::str(k.clone()), value_json(v)]))
-                    .collect(),
-            ),
-        )]),
+        YamlValue::Sequence(items) => {
+            crate::jobj! {"sequence" => Json::Array(items.iter().map(value_json).collect())}
+        }
+        YamlValue::Mapping(entries) => crate::jobj! {"mapping" => Json::Array(
+            entries
+                .iter()
+                .map(|(k, v)| Json::Array(vec![Json::str(k.clone()), value_json(v)]))
+                .collect(),
+        )},
     }
 }
 
@@ -153,14 +149,8 @@ pub fn populate(tree: &mut Tree) {
     for (index, (title, requirement, source)) in cases.iter().enumerate() {
         let outcome = parse(source);
         let expected = match &outcome {
-            Ok(value) => Json::object(vec![
-                ("result", Json::str("accept")),
-                ("value", value_json(value)),
-            ]),
-            Err(error) => Json::object(vec![
-                ("result", Json::str("reject")),
-                ("message", Json::str(error.to_string())),
-            ]),
+            Ok(value) => crate::jobj! {"result" => "accept", "value" => value_json(value)},
+            Err(error) => crate::jobj! {"result" => "reject", "message" => error.to_string()},
         };
         tree.case(
             &Case {
@@ -173,7 +163,7 @@ pub fn populate(tree: &mut Tree) {
                               has only scalars (text), sequences, mappings and null; typing \
                               happens in the consumer. `message` on a rejection is informative."
                     .to_string(),
-                input: Json::object(vec![("yaml", Json::str(*source))]),
+                input: crate::jobj! {"yaml" => *source},
                 expected,
             },
             vec![("input.yaml", source.as_bytes().to_vec())],

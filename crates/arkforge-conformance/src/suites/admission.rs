@@ -37,33 +37,22 @@ fn current(snapshot: &StepAdmissionSnapshot, now: u64) -> CurrentFacts {
 
 fn verdict_json(verdict: &FreshnessVerdict) -> Json {
     match verdict {
-        FreshnessVerdict::Fresh => Json::object(vec![
-            ("verdict", Json::str("fresh")),
-            ("permitsDispatch", Json::Bool(true)),
-            ("retryableWithoutDeviceBlame", Json::Bool(false)),
-        ]),
-        FreshnessVerdict::StaleSnapshot { elapsed_ms } => Json::object(vec![
-            ("verdict", Json::str("staleSnapshot")),
-            ("elapsedMs", Json::Unsigned(*elapsed_ms)),
-            ("permitsDispatch", Json::Bool(false)),
-            ("retryableWithoutDeviceBlame", Json::Bool(true)),
-        ]),
-        FreshnessVerdict::ContinuityBroken(reason) => Json::object(vec![
-            ("verdict", Json::str("continuityBroken")),
-            (
-                "reason",
-                Json::str(match reason {
-                    ContinuityBreak::SessionChanged => "sessionChanged",
-                    ContinuityBreak::DetachObserved => "detachObserved",
-                    ContinuityBreak::DeviceFactsChanged => "deviceFactsChanged",
-                    ContinuityBreak::ProviderFactsChanged => "providerFactsChanged",
-                    ContinuityBreak::ToolchainFactsChanged => "toolchainFactsChanged",
-                    ContinuityBreak::ArtifactFactsChanged => "artifactFactsChanged",
-                }),
-            ),
-            ("permitsDispatch", Json::Bool(false)),
-            ("retryableWithoutDeviceBlame", Json::Bool(false)),
-        ]),
+        FreshnessVerdict::Fresh => {
+            crate::jobj! {"verdict" => "fresh", "permitsDispatch" => true, "retryableWithoutDeviceBlame" => false}
+        }
+        FreshnessVerdict::StaleSnapshot { elapsed_ms } => {
+            crate::jobj! {"verdict" => "staleSnapshot", "elapsedMs" => Json::Unsigned(*elapsed_ms), "permitsDispatch" => false, "retryableWithoutDeviceBlame" => true}
+        }
+        FreshnessVerdict::ContinuityBroken(reason) => {
+            crate::jobj! {"verdict" => "continuityBroken", "reason" => match reason {
+                ContinuityBreak::SessionChanged => "sessionChanged",
+                ContinuityBreak::DetachObserved => "detachObserved",
+                ContinuityBreak::DeviceFactsChanged => "deviceFactsChanged",
+                ContinuityBreak::ProviderFactsChanged => "providerFactsChanged",
+                ContinuityBreak::ToolchainFactsChanged => "toolchainFactsChanged",
+                ContinuityBreak::ArtifactFactsChanged => "artifactFactsChanged",
+            }, "permitsDispatch" => false, "retryableWithoutDeviceBlame" => false}
+        }
     }
 }
 
@@ -93,43 +82,12 @@ pub fn populate(tree: &mut Tree) {
                      encoded as CBOR null under its key; the key is never omitted.",
                     String::from_utf8_lossy(Domain::AdmissionSnapshot.as_bytes())
                 ),
-                input: Json::object(vec![
-                    (
-                        "capturedAtEpochMs",
-                        Json::Unsigned(snapshot.captured_at_epoch_ms),
-                    ),
-                    (
-                        "freshnessDeadlineEpochMs",
-                        Json::Unsigned(snapshot.freshness_deadline_epoch_ms),
-                    ),
-                    ("deviceFactsDigest", Json::str("sha256(\"device-facts\")")),
-                    (
-                        "transportSessionDigest",
-                        if with_session {
+                input: crate::jobj!{"capturedAtEpochMs" => Json::Unsigned(snapshot.captured_at_epoch_ms), "freshnessDeadlineEpochMs" => Json::Unsigned(snapshot.freshness_deadline_epoch_ms), "deviceFactsDigest" => "sha256(\"device-facts\")", "transportSessionDigest" => if with_session {
                             Json::str("sha256(\"session\")")
                         } else {
                             Json::Null
-                        },
-                    ),
-                    (
-                        "providerFactsDigest",
-                        Json::str("sha256(\"provider-facts\")"),
-                    ),
-                    (
-                        "toolchainFactsDigest",
-                        Json::str("sha256(\"toolchain-facts\")"),
-                    ),
-                    (
-                        "artifactFactsDigest",
-                        Json::str("sha256(\"artifact-facts\")"),
-                    ),
-                ]),
-                expected: Json::object(vec![
-                    ("domain", Json::str("arkforge/v1/admission-snapshot\\0")),
-                    ("bodySha256", Json::str(sha256(&body).to_hex())),
-                    ("digest", Json::str(digest.to_hex())),
-                    ("diag", Json::str(diag(&decode_canonical(&body).unwrap()))),
-                ]),
+                        }, "providerFactsDigest" => "sha256(\"provider-facts\")", "toolchainFactsDigest" => "sha256(\"toolchain-facts\")", "artifactFactsDigest" => "sha256(\"artifact-facts\")"},
+                expected: crate::jobj!{"domain" => "arkforge/v1/admission-snapshot\\0", "bodySha256" => sha256(&body).to_hex(), "digest" => digest.to_hex(), "diag" => diag(&decode_canonical(&body).unwrap())},
             },
             vec![("body.cbor", body)],
         );
@@ -216,6 +174,11 @@ pub fn populate(tree: &mut Tree) {
             },
             now: inside,
         },
+        FreshCase {
+            title: "wall clock stepped backward before capturedAtEpochMs: stale snapshot, not fresh",
+            mutate: |_| {},
+            now: base.captured_at_epoch_ms - 1,
+        },
     ];
     for case in cases {
         number += 1;
@@ -232,42 +195,10 @@ pub fn populate(tree: &mut Tree) {
                 description: "evaluate_freshness(snapshot, currentFacts). Digests are \
                               compared for equality only; their preimages are labels here."
                     .to_string(),
-                input: Json::object(vec![
-                    ("snapshot", Json::str(case_id("ADMISSION", 1))),
-                    (
-                        "current",
-                        Json::object(vec![
-                            ("nowEpochMs", Json::Unsigned(facts.now_epoch_ms)),
-                            (
-                                "sawDetachSinceSnapshot",
-                                Json::Bool(facts.saw_detach_since_snapshot),
-                            ),
-                            (
-                                "transportSessionDigest",
-                                match facts.transport_session_digest {
+                input: crate::jobj!{"snapshot" => case_id("ADMISSION", 1), "current" => crate::jobj!{"nowEpochMs" => Json::Unsigned(facts.now_epoch_ms), "sawDetachSinceSnapshot" => facts.saw_detach_since_snapshot, "transportSessionDigest" => match facts.transport_session_digest {
                                     Some(d) => Json::str(d.to_hex()),
                                     None => Json::Null,
-                                },
-                            ),
-                            (
-                                "deviceFactsDigest",
-                                Json::str(facts.device_facts_digest.to_hex()),
-                            ),
-                            (
-                                "providerFactsDigest",
-                                Json::str(facts.provider_facts_digest.to_hex()),
-                            ),
-                            (
-                                "toolchainFactsDigest",
-                                Json::str(facts.toolchain_facts_digest.to_hex()),
-                            ),
-                            (
-                                "artifactFactsDigest",
-                                Json::str(facts.artifact_facts_digest.to_hex()),
-                            ),
-                        ]),
-                    ),
-                ]),
+                                }, "deviceFactsDigest" => facts.device_facts_digest.to_hex(), "providerFactsDigest" => facts.provider_facts_digest.to_hex(), "toolchainFactsDigest" => facts.toolchain_facts_digest.to_hex(), "artifactFactsDigest" => facts.artifact_facts_digest.to_hex()}},
                 expected: verdict_json(&verdict),
             },
             Vec::new(),

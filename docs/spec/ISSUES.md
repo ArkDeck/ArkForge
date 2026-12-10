@@ -4,7 +4,7 @@ status: informative
 Disagreements found while extracting the spec from `docs/architecture.md` and
 the Rust reference implementation. A row beginning with **RESOLVED** records
 the decision and regression coverage. All issues identified in this extraction
-are resolved in `1.0.0-draft.5`; future disagreements must be added as new rows
+are resolved in `1.0.0-draft.6`; future disagreements must be added as new rows
 before the draft can claim complete traceability again.
 
 | id | area | description | where found |
@@ -38,3 +38,4 @@ before the draft can claim complete traceability again.
 
 | SI-027 | VER/REC | **Proposed consumer authority port, AF-VER-010 / AF-REC-011.** Existing standalone verification/restoration cannot authorize ArkDeck jobs. The adapter now exposes typed orchestration over Runtime-owned ports; ArkDeck durable source, exact read port and single-use capability integration remain required before enabling operations. No IPC or existing fixture bytes change. | `docs/spec/ports/authority-maintenance.md`; `crates/arkforge-arkdeck-adapter/tests/maintenance.rs` |
 | SI-028 | CLI/PORT | **RESOLVED in 1.0.0-draft.5.** Windows support, packaging, CI, and the Windows legacy topology migration were removed; ArkForge now supports macOS only. `AF-CLI-001` and `AF-CONF-CLI-002` publish `availability.platforms` as `["macos"]`. Historical evidence and earlier rows remain preserved as history. | `docs/spec/requirements/cli.md`, `cmd/arkforge-cli/src/help/parts/functions.rs`, AF-CONF-CLI-002 |
+| SI-029 | ENG/CRASH/AUTH | **RESOLVED in 1.0.0-draft.6.** Formal verification audit tightened three normative surfaces: (1) `JobState::may_transition_to` and `job.yaml` withdrew `AF-ENG-T-013` (`dispatching→cancelledSafe`) and replaced `AF-ENG-T-030` (`reconciling→outcomeUnknown`) with `AF-ENG-T-031` (`reconciling→recoveryAssessable`), yielding 27 acyclic edges (also fixing the prior `job.yaml` comment that counted 28 edges as 29); `planSupersedingRecovery` accepts both `outcomeUnknown` and `recoveryAssessable`. (2) `CrashDisposition::derive` forces `outcomeUnknown` if any earlier permit in the job is unresolved or if any `stepCheckpointed` precedes its permit's first settling receipt. (3) `evaluate_freshness` and `StepAdmissionSnapshot::is_fresh_at` reject backward wall-clock steps (`now < captured_at_epoch_ms` / `observed_at_epoch_ms`) as `staleSnapshot` (`elapsedMs: 0`) / `false`. | `docs/spec/state-machines/{job,crash-disposition}.yaml`, `docs/spec/requirements/{engine,authority}.md`, AF-CONF-STATEMACHINE-001/003/005, AF-CONF-CRASH-022..023, AF-CONF-ADMISSION-016 |

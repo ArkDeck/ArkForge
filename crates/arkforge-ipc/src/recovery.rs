@@ -2,7 +2,7 @@
 //! records and a candidate plan; they never carry a permit or caller facts.
 
 use crate::messages::ManagedControlAction;
-use crate::wire::{self, Reader, WireError, decode_enum};
+use crate::proto_codec;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedControlEvidence {
@@ -17,62 +17,17 @@ pub struct ClosedControlEvidence {
     pub controller_session_id: String,
 }
 
-impl ClosedControlEvidence {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_string(&mut out, 1, &self.step_id);
-        wire::write_string(&mut out, 2, &self.permit_id);
-        wire::write_string(&mut out, 3, &self.request_id);
-        wire::write_enum(&mut out, 4, self.action.wire_value());
-        wire::write_string(&mut out, 5, &self.dispatch_record_sha256);
-        wire::write_uint64(&mut out, 6, self.deadline_epoch_ms);
-        wire::write_uint64(&mut out, 7, self.dispatched_at_epoch_ms);
-        wire::write_string(&mut out, 8, &self.attempt_id);
-        wire::write_string(&mut out, 9, &self.controller_session_id);
-        out
-    }
-
-    pub fn decode(input: &[u8]) -> Result<Self, WireError> {
-        let mut step_id = String::new();
-        let mut permit_id = String::new();
-        let mut request_id = String::new();
-        let mut action = None;
-        let mut dispatch_record_sha256 = String::new();
-        let mut deadline_epoch_ms = 0;
-        let mut dispatched_at_epoch_ms = 0;
-        let mut attempt_id = String::new();
-        let mut controller_session_id = String::new();
-        let mut reader = Reader::new(input);
-        while let Some((field, value)) = reader.next_field()? {
-            match field {
-                1 => step_id = value.as_str(field)?.to_string(),
-                2 => permit_id = value.as_str(field)?.to_string(),
-                3 => request_id = value.as_str(field)?.to_string(),
-                4 => action = Some(decode_enum(field, &value, ManagedControlAction::from_wire)?),
-                5 => dispatch_record_sha256 = value.as_str(field)?.to_string(),
-                6 => deadline_epoch_ms = value.as_u64()?,
-                7 => dispatched_at_epoch_ms = value.as_u64()?,
-                8 => attempt_id = value.as_str(field)?.to_string(),
-                9 => controller_session_id = value.as_str(field)?.to_string(),
-                _ => {}
-            }
-        }
-        Ok(Self {
-            step_id,
-            permit_id,
-            request_id,
-            action: action.ok_or(WireError::MissingField {
-                message: "ClosedControlEvidence",
-                field: 4,
-            })?,
-            dispatch_record_sha256,
-            deadline_epoch_ms,
-            dispatched_at_epoch_ms,
-            attempt_id,
-            controller_session_id,
-        })
-    }
-}
+proto_codec!(ClosedControlEvidence {
+    1: step_id => string,
+    2: permit_id => string,
+    3: request_id => string,
+    4: action => req_enum(ManagedControlAction),
+    5: dispatch_record_sha256 => string,
+    6: deadline_epoch_ms => u64,
+    7: dispatched_at_epoch_ms => u64,
+    8: attempt_id => string,
+    9: controller_session_id => string,
+});
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RecoverySourceEvidence {
@@ -83,35 +38,13 @@ pub struct RecoverySourceEvidence {
     pub closed_control: Option<ClosedControlEvidence>,
 }
 
-impl RecoverySourceEvidence {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_string(&mut out, 1, &self.plan_id);
-        wire::write_string(&mut out, 2, &self.plan_sha256);
-        wire::write_string(&mut out, 3, &self.journal_head_sha256);
-        wire::write_uint64(&mut out, 4, self.journal_sequence);
-        if let Some(control) = &self.closed_control {
-            wire::write_message(&mut out, 5, &control.encode());
-        }
-        out
-    }
-
-    pub fn decode(input: &[u8]) -> Result<Self, WireError> {
-        let mut out = Self::default();
-        let mut reader = Reader::new(input);
-        while let Some((field, value)) = reader.next_field()? {
-            match field {
-                1 => out.plan_id = value.as_str(field)?.to_string(),
-                2 => out.plan_sha256 = value.as_str(field)?.to_string(),
-                3 => out.journal_head_sha256 = value.as_str(field)?.to_string(),
-                4 => out.journal_sequence = value.as_u64()?,
-                5 => out.closed_control = Some(ClosedControlEvidence::decode(value.as_bytes()?)?),
-                _ => {}
-            }
-        }
-        Ok(out)
-    }
-}
+proto_codec!(RecoverySourceEvidence {
+    1: plan_id => string,
+    2: plan_sha256 => string,
+    3: journal_head_sha256 => string,
+    4: journal_sequence => u64,
+    5: closed_control => msg(ClosedControlEvidence),
+});
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SupersedingRecoveryAssessment {
@@ -130,57 +63,26 @@ pub struct SupersedingRecoveryAssessment {
     pub candidate_artifact_sha256: String,
 }
 
-impl SupersedingRecoveryAssessment {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_string(&mut out, 1, &self.job_id);
-        wire::write_bool(&mut out, 2, self.eligible);
-        wire::write_string(&mut out, 3, &self.blocker_code);
-        wire::write_string(&mut out, 4, &self.blocker_reason);
-        for effect in &self.covered_effects {
-            wire::write_string(&mut out, 5, effect);
-        }
-        wire::write_string(&mut out, 6, &self.recovery_contract_id);
-        wire::write_string(&mut out, 7, &self.recovery_contract_version);
-        wire::write_string(&mut out, 8, &self.recovery_contract_sha256);
-        if let Some(source) = &self.source {
-            wire::write_message(&mut out, 9, &source.encode());
-        }
-        wire::write_string(&mut out, 10, &self.candidate_plan_id);
-        wire::write_string(&mut out, 11, &self.candidate_plan_sha256);
-        wire::write_string(&mut out, 12, &self.candidate_profile_sha256);
-        wire::write_string(&mut out, 13, &self.candidate_artifact_sha256);
-        out
-    }
-
-    pub fn decode(input: &[u8]) -> Result<Self, WireError> {
-        let mut out = Self::default();
-        let mut reader = Reader::new(input);
-        while let Some((field, value)) = reader.next_field()? {
-            match field {
-                1 => out.job_id = value.as_str(field)?.to_string(),
-                2 => out.eligible = value.as_bool()?,
-                3 => out.blocker_code = value.as_str(field)?.to_string(),
-                4 => out.blocker_reason = value.as_str(field)?.to_string(),
-                5 => out.covered_effects.push(value.as_str(field)?.to_string()),
-                6 => out.recovery_contract_id = value.as_str(field)?.to_string(),
-                7 => out.recovery_contract_version = value.as_str(field)?.to_string(),
-                8 => out.recovery_contract_sha256 = value.as_str(field)?.to_string(),
-                9 => out.source = Some(RecoverySourceEvidence::decode(value.as_bytes()?)?),
-                10 => out.candidate_plan_id = value.as_str(field)?.to_string(),
-                11 => out.candidate_plan_sha256 = value.as_str(field)?.to_string(),
-                12 => out.candidate_profile_sha256 = value.as_str(field)?.to_string(),
-                13 => out.candidate_artifact_sha256 = value.as_str(field)?.to_string(),
-                _ => {}
-            }
-        }
-        Ok(out)
-    }
-}
+proto_codec!(SupersedingRecoveryAssessment {
+    1: job_id => string,
+    2: eligible => bool,
+    3: blocker_code => string,
+    4: blocker_reason => string,
+    5: covered_effects => vec_string,
+    6: recovery_contract_id => string,
+    7: recovery_contract_version => string,
+    8: recovery_contract_sha256 => string,
+    9: source => msg(RecoverySourceEvidence),
+    10: candidate_plan_id => string,
+    11: candidate_plan_sha256 => string,
+    12: candidate_profile_sha256 => string,
+    13: candidate_artifact_sha256 => string,
+});
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::{self, WireError};
 
     #[test]
     fn assessment_round_trips_source_control_and_exact_candidate_references() {

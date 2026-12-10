@@ -38,6 +38,19 @@ pub enum FlashStepKind {
     PostflightProbe,
 }
 
+crate::string_enum!(cbor FlashStepKind {
+    EnsureMode => "ensureMode",
+    ProbeDevice => "probeDevice",
+    ValidateLayout => "validateLayout",
+    LoadEphemeralAgent => "loadEphemeralAgent",
+    EraseTarget => "eraseTarget",
+    WriteTarget => "writeTarget",
+    VerifyTarget => "verifyTarget",
+    AwaitRebind => "awaitRebind",
+    Reboot => "reboot",
+    PostflightProbe => "postflightProbe",
+});
+
 impl FlashStepKind {
     pub const ALL: [FlashStepKind; 10] = [
         FlashStepKind::EnsureMode,
@@ -52,32 +65,7 @@ impl FlashStepKind {
         FlashStepKind::PostflightProbe,
     ];
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            FlashStepKind::EnsureMode => "ensureMode",
-            FlashStepKind::ProbeDevice => "probeDevice",
-            FlashStepKind::ValidateLayout => "validateLayout",
-            FlashStepKind::LoadEphemeralAgent => "loadEphemeralAgent",
-            FlashStepKind::EraseTarget => "eraseTarget",
-            FlashStepKind::WriteTarget => "writeTarget",
-            FlashStepKind::VerifyTarget => "verifyTarget",
-            FlashStepKind::AwaitRebind => "awaitRebind",
-            FlashStepKind::Reboot => "reboot",
-            FlashStepKind::PostflightProbe => "postflightProbe",
-        }
-    }
-
-    /// Unknown kinds fail closed rather than degrading to a default
-    /// (architecture.md 15.2).
-    pub fn parse(value: &str) -> Option<Self> {
-        FlashStepKind::ALL
-            .into_iter()
-            .find(|kind| kind.as_str() == value)
-    }
-
-    /// The lowest effect class this kind can legitimately declare. A step that
-    /// claims *less* than this is rejected; claiming more is allowed, because
-    /// over-declaring an effect only tightens admission.
+    /// The lowest effect class this kind can legitimately declare.
     pub fn minimum_effect(self) -> WorkflowEffect {
         match self {
             FlashStepKind::ProbeDevice
@@ -93,21 +81,7 @@ impl FlashStepKind {
     }
 }
 
-impl fmt::Display for FlashStepKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl CanonicalCbor for FlashStepKind {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
-    }
-}
-
 /// How much a step is allowed to affect the device.
-///
-/// `Ord` is severity order, so "not below the registry minimum" is a `>=`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WorkflowEffect {
     ReadOnly,
@@ -116,115 +90,45 @@ pub enum WorkflowEffect {
     Destructive,
 }
 
+crate::string_enum!(cbor WorkflowEffect {
+    ReadOnly => "readOnly",
+    Transient => "transient",
+    Mutating => "mutating",
+    Destructive => "destructive",
+});
+
 impl WorkflowEffect {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            WorkflowEffect::ReadOnly => "readOnly",
-            WorkflowEffect::Transient => "transient",
-            WorkflowEffect::Mutating => "mutating",
-            WorkflowEffect::Destructive => "destructive",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "readOnly" => Some(WorkflowEffect::ReadOnly),
-            "transient" => Some(WorkflowEffect::Transient),
-            "mutating" => Some(WorkflowEffect::Mutating),
-            "destructive" => Some(WorkflowEffect::Destructive),
-            _ => None,
-        }
-    }
-
-    /// A step at or above `Mutating` needs an exact StepPermit before dispatch
-    /// (architecture.md 25.9).
+    /// A step at or above `Mutating` needs an exact StepPermit before dispatch.
     pub fn requires_permit(self) -> bool {
         self >= WorkflowEffect::Mutating
     }
 }
 
-impl CanonicalCbor for WorkflowEffect {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
-    }
-}
-
 /// How a step behaves when cancellation arrives.
-///
-/// `Ord` is cancellation *strength*, so "not weaker than the registry" is a
-/// `>=`: `NonInterruptible` is the weakest guarantee to the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CancellationPolicy {
-    /// Cannot be interrupted once dispatched; cancellation queues to the next
-    /// safe boundary (architecture.md 13.4).
     NonInterruptible,
-    /// Cancellation takes effect at a declared boundary inside the step.
     CancellableAtBoundary,
-    /// Cancellation takes effect immediately with no external effect.
     CancellableImmediately,
 }
 
-impl CancellationPolicy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            CancellationPolicy::NonInterruptible => "nonInterruptible",
-            CancellationPolicy::CancellableAtBoundary => "cancellableAtBoundary",
-            CancellationPolicy::CancellableImmediately => "cancellableImmediately",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "nonInterruptible" => Some(CancellationPolicy::NonInterruptible),
-            "cancellableAtBoundary" => Some(CancellationPolicy::CancellableAtBoundary),
-            "cancellableImmediately" => Some(CancellationPolicy::CancellableImmediately),
-            _ => None,
-        }
-    }
-}
-
-impl CanonicalCbor for CancellationPolicy {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
-    }
-}
+crate::string_enum!(cbor CancellationPolicy {
+    NonInterruptible => "nonInterruptible",
+    CancellableAtBoundary => "cancellableAtBoundary",
+    CancellableImmediately => "cancellableImmediately",
+});
 
 /// How tightly a step is bound to the authority's target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BindingRequirement {
-    /// The exact bound target must be observed.
     ExactBoundTarget,
-    /// The exact bound target must be observed *and* its lineage across the
-    /// mode transition proven.
     ExactBoundTargetWithModeLineage,
 }
 
-impl BindingRequirement {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            BindingRequirement::ExactBoundTarget => "exactBoundTarget",
-            BindingRequirement::ExactBoundTargetWithModeLineage => {
-                "exactBoundTargetWithModeLineage"
-            }
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "exactBoundTarget" => Some(BindingRequirement::ExactBoundTarget),
-            "exactBoundTargetWithModeLineage" => {
-                Some(BindingRequirement::ExactBoundTargetWithModeLineage)
-            }
-            _ => None,
-        }
-    }
-}
-
-impl CanonicalCbor for BindingRequirement {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
-    }
-}
+crate::string_enum!(cbor BindingRequirement {
+    ExactBoundTarget => "exactBoundTarget",
+    ExactBoundTargetWithModeLineage => "exactBoundTargetWithModeLineage",
+});
 
 /// What a step acts on, in semantic terms. Never an address.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -304,43 +208,18 @@ impl PublicFlashStep {
 
 impl CanonicalCbor for PublicFlashStep {
     fn to_cbor(&self) -> CborValue {
-        let mut entries = vec![
-            ("stepId", self.step_id.to_cbor()),
-            ("kind", self.kind.to_cbor()),
-            ("effect", self.effect.to_cbor()),
-            ("cancellation", self.cancellation.to_cbor()),
-            ("binding", self.binding.to_cbor()),
-            ("privateActionDigest", self.private_action_digest.to_cbor()),
-        ];
-        entries.push((
-            "semanticTarget",
-            match &self.semantic_target {
-                Some(target) => target.to_cbor(),
-                None => CborValue::Null,
-            },
-        ));
-        entries.push((
-            "contentDigest",
-            match &self.content_digest {
-                Some(digest) => digest.to_cbor(),
-                None => CborValue::Null,
-            },
-        ));
-        entries.push((
-            "expectedModeBefore",
-            match &self.expected_mode_before {
-                Some(mode) => mode.to_cbor(),
-                None => CborValue::Null,
-            },
-        ));
-        entries.push((
-            "expectedModeAfter",
-            match &self.expected_mode_after {
-                Some(mode) => mode.to_cbor(),
-                None => CborValue::Null,
-            },
-        ));
-        CborValue::map(entries)
+        crate::cbor_map! {
+            "stepId" => self.step_id,
+            "kind" => self.kind,
+            "effect" => self.effect,
+            "cancellation" => self.cancellation,
+            "binding" => self.binding,
+            "privateActionDigest" => self.private_action_digest,
+            "semanticTarget" => self.semantic_target,
+            "contentDigest" => self.content_digest,
+            "expectedModeBefore" => self.expected_mode_before,
+            "expectedModeAfter" => self.expected_mode_after,
+        }
     }
 }
 

@@ -7,8 +7,9 @@
   "description": "A named invariant over the edge set of AF-CONF-STATEMACHINE-001.",
   "input": {},
   "expected": {
-    "statesWithCancelledSafeEdge": ["preflight", "awaitingPermit", "dispatching", "checkpointed", "rebindWait"],
-    "stepIntentDurableMayCancel": false
+    "statesWithCancelledSafeEdge": ["preflight", "awaitingPermit", "checkpointed", "rebindWait"],
+    "stepIntentDurableMayCancel": false,
+    "dispatchingMayCancel": false
   },
   "files": {}
 }

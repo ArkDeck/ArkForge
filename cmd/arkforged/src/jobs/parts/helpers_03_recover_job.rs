@@ -53,9 +53,18 @@ pub(super) fn recover_job(path: &Path) -> Result<Job, JobError> {
                     )
             })
     });
+    let max_recorded_sequence = records
+        .iter()
+        .flat_map(|record| record.facts.iter())
+        .filter(|(key, _)| matches!(key.as_str(), "eventSequence" | "receiptEventSequence"))
+        .filter_map(|(_, value)| value.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0)
+        .max(last_recovered_receipt_sequence);
     let first_classification_record = first_terminal_classification.or_else(|| {
         records
             .iter()
+            .rev()
             .find(|record| record.kind == JournalRecordKind::OutcomeClassified)
     });
     let first_classification = first_classification_record.and_then(|record| {
@@ -106,11 +115,13 @@ pub(super) fn recover_job(path: &Path) -> Result<Job, JobError> {
             reason.unwrap_or_else(|| "replayed from durable journal".to_string()),
             digest,
             at,
-            event_sequence.unwrap_or_else(|| {
-                (journal.len() as u64)
-                    .max(last_recovered_receipt_sequence)
-                    .saturating_add(1)
-            }),
+            event_sequence
+                .map(|seq| seq.max(max_recorded_sequence))
+                .unwrap_or_else(|| {
+                    (journal.len() as u64)
+                        .max(max_recorded_sequence)
+                        .saturating_add(1)
+                }),
         )
     } else {
         let all_steps_checkpointed = total_steps > 0 && step_index >= total_steps;

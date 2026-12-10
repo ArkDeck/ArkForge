@@ -312,24 +312,17 @@ pub(super) struct StagedFileFingerprint {
     pub(super) device: u64,
     #[cfg(unix)]
     pub(super) inode: u64,
-    #[cfg(unix)]
     pub(super) mode: u32,
-    #[cfg(unix)]
     pub(super) links: u64,
-    #[cfg(unix)]
     pub(super) modified_seconds: i64,
-    #[cfg(unix)]
     pub(super) modified_nanoseconds: i64,
-    #[cfg(unix)]
     pub(super) changed_seconds: i64,
-    #[cfg(unix)]
     pub(super) changed_nanoseconds: i64,
-    #[cfg(not(unix))]
-    pub(super) modified: Option<std::time::SystemTime>,
 }
 
 impl StagedFileFingerprint {
     pub(super) fn read(file: &File, path: &Path) -> Result<Self, ExecutionError> {
+        use std::os::unix::fs::MetadataExt;
         let metadata = file.metadata().map_err(|error| {
             ExecutionError::StagingChanged(format!("{}: {error}", path.display()))
         })?;
@@ -339,29 +332,17 @@ impl StagedFileFingerprint {
                 path.display()
             )));
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Ok(Self {
-                size_bytes: metadata.len(),
-                readonly: metadata.permissions().readonly(),
-                device: metadata.dev(),
-                inode: metadata.ino(),
-                mode: metadata.mode(),
-                links: metadata.nlink(),
-                modified_seconds: metadata.mtime(),
-                modified_nanoseconds: metadata.mtime_nsec(),
-                changed_seconds: metadata.ctime(),
-                changed_nanoseconds: metadata.ctime_nsec(),
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(Self {
-                size_bytes: metadata.len(),
-                readonly: metadata.permissions().readonly(),
-                modified: metadata.modified().ok(),
-            })
-        }
+        Ok(Self {
+            size_bytes: metadata.len(),
+            readonly: metadata.permissions().readonly(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            mode: metadata.mode(),
+            links: metadata.nlink(),
+            modified_seconds: metadata.mtime(),
+            modified_nanoseconds: metadata.mtime_nsec(),
+            changed_seconds: metadata.ctime(),
+            changed_nanoseconds: metadata.ctime_nsec(),
+        })
     }
 }

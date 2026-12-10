@@ -2,7 +2,6 @@
 //! The replay record is evidence, not permission to execute on hardware.
 
 use crate::cbor_repr::diag;
-use crate::json::Json;
 use crate::suites::case_id;
 use crate::tree::{Case, Tree};
 use arkforge_core::digest::{CanonicalCbor, decode_canonical, sha256};
@@ -51,20 +50,8 @@ pub fn populate(tree: &mut Tree) {
             requirements: vec!["AF-TRN-020", "AF-TRN-023", "AF-DIG-012"],
             kind: "replay",
             description: "Parse the committed transcript, select occurrence 0 of the semantic action flash-partitions, require status=ok and responseDigest, copy its ordered semantic facts into the receipt, and compute the canonical ActionReceipt digest. This is contract replay only; a replay toolchain never permits an executable plan.".to_string(),
-            input: Json::object(vec![
-                ("transcriptFile", Json::str("transcript.yaml")),
-                ("transcriptSha256", Json::str(sha256(CAMPAIGN.as_bytes()).to_hex())),
-                ("action", Json::str("flash-partitions")),
-                ("occurrence", Json::Unsigned(0)),
-            ]),
-            expected: Json::object(vec![
-                ("recordSequence", Json::Unsigned(record.sequence as u64)),
-                ("recordStatus", Json::str(record.status.as_str())),
-                ("evidenceSha256", Json::str(evidence.to_hex())),
-                ("receiptDigest", Json::str(receipt.receipt_digest().unwrap().to_hex())),
-                ("receiptDiag", Json::str(diag(&decode_canonical(&receipt_body).unwrap()))),
-                ("hardwareExecutionPermitted", Json::Bool(false)),
-            ]),
+            input: crate::jobj!{"transcriptFile" => "transcript.yaml", "transcriptSha256" => sha256(CAMPAIGN.as_bytes()).to_hex(), "action" => "flash-partitions", "occurrence" => 0u64},
+            expected: crate::jobj!{"recordSequence" => record.sequence as u64, "recordStatus" => record.status.as_str(), "evidenceSha256" => evidence.to_hex(), "receiptDigest" => receipt.receipt_digest().unwrap().to_hex(), "receiptDiag" => diag(&decode_canonical(&receipt_body).unwrap()), "hardwareExecutionPermitted" => false},
         },
         vec![
             ("transcript.yaml", CAMPAIGN.as_bytes().to_vec()),
@@ -81,16 +68,8 @@ pub fn populate(tree: &mut Tree) {
             requirements: vec!["AF-TRN-023"],
             kind: "replay",
             description: "A replay implementation may select only the named occurrence actually present. It never invents a response or falls through to a hardware backend.".to_string(),
-            input: Json::object(vec![
-                ("transcriptFile", Json::str("transcript.yaml")),
-                ("action", Json::str("erase-unknown-partition")),
-                ("occurrence", Json::Unsigned(0)),
-            ]),
-            expected: Json::object(vec![
-                ("result", Json::str("reject")),
-                ("errorClass", Json::str("TRANSPORT_UNSUPPORTED")),
-                ("hardwareExecutionAttempted", Json::Bool(false)),
-            ]),
+            input: crate::jobj!{"transcriptFile" => "transcript.yaml", "action" => "erase-unknown-partition", "occurrence" => 0u64},
+            expected: crate::jobj!{"result" => "reject", "errorClass" => "TRANSPORT_UNSUPPORTED", "hardwareExecutionAttempted" => false},
         },
         vec![("transcript.yaml", CAMPAIGN.as_bytes().to_vec())],
     );

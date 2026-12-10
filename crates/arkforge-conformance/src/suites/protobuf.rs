@@ -16,47 +16,30 @@ const SUITE: &str = "protobuf";
 
 fn wire_error_class(error: &WireError) -> Json {
     let (code, detail) = match error {
-        WireError::Truncated => ("PB_TRUNCATED", Json::object(vec![])),
-        WireError::VarintTooLong => ("PB_VARINT_TOO_LONG", Json::object(vec![])),
+        WireError::Truncated => ("PB_TRUNCATED", crate::jobj! {}),
+        WireError::VarintTooLong => ("PB_VARINT_TOO_LONG", crate::jobj! {}),
         WireError::UnsupportedWireType(t) => (
             "PB_UNSUPPORTED_WIRE_TYPE",
-            Json::object(vec![("wireType", Json::Unsigned(*t as u64))]),
+            crate::jobj! {"wireType" => *t as u64},
         ),
-        WireError::FieldZero => ("PB_FIELD_ZERO", Json::object(vec![])),
-        WireError::InvalidUtf8(field) => (
-            "PB_INVALID_UTF8",
-            Json::object(vec![("field", Json::Unsigned(*field as u64))]),
-        ),
-        WireError::LengthOverflow => ("PB_LENGTH_OVERFLOW", Json::object(vec![])),
-        WireError::DepthLimit => ("PB_DEPTH_LIMIT", Json::object(vec![])),
-        WireError::TrailingBytes(n) => (
-            "PB_TRAILING_BYTES",
-            Json::object(vec![("count", Json::Unsigned(*n as u64))]),
-        ),
+        WireError::FieldZero => ("PB_FIELD_ZERO", crate::jobj! {}),
+        WireError::InvalidUtf8(field) => {
+            ("PB_INVALID_UTF8", crate::jobj! {"field" => *field as u64})
+        }
+        WireError::LengthOverflow => ("PB_LENGTH_OVERFLOW", crate::jobj! {}),
+        WireError::DepthLimit => ("PB_DEPTH_LIMIT", crate::jobj! {}),
+        WireError::TrailingBytes(n) => ("PB_TRAILING_BYTES", crate::jobj! {"count" => *n as u64}),
         WireError::UnknownEnumValue { field, value } => (
             "PB_UNKNOWN_ENUM_VALUE",
-            Json::object(vec![
-                ("field", Json::Unsigned(*field as u64)),
-                ("value", Json::Signed(*value)),
-            ]),
+            crate::jobj! {"field" => *field as u64, "value" => Json::Signed(*value)},
         ),
-        WireError::FrameTooLarge(n) => (
-            "PB_FRAME_TOO_LARGE",
-            Json::object(vec![("size", Json::Unsigned(*n as u64))]),
-        ),
+        WireError::FrameTooLarge(n) => ("PB_FRAME_TOO_LARGE", crate::jobj! {"size" => *n as u64}),
         WireError::MissingField { message, field } => (
             "PB_MISSING_FIELD",
-            Json::object(vec![
-                ("message", Json::str(*message)),
-                ("field", Json::Unsigned(*field as u64)),
-            ]),
+            crate::jobj! {"message" => *message, "field" => *field as u64},
         ),
     };
-    Json::object(vec![
-        ("result", Json::str("reject")),
-        ("code", Json::str(code)),
-        ("detail", detail),
-    ])
+    crate::jobj! {"result" => "reject", "code" => code, "detail" => detail}
 }
 
 fn kv(key: &str, value: &str) -> KeyValue {
@@ -352,11 +335,8 @@ pub fn populate(tree: &mut Tree) {
                      number order; repeated message fields are one tag per element.",
                     vector.message
                 ),
-                input: Json::object(vec![("message", Json::str(vector.message))]),
-                expected: Json::object(vec![
-                    ("hex", Json::str(hex(&vector.bytes))),
-                    ("roundTrip", Json::Bool(true)),
-                ]),
+                input: crate::jobj! {"message" => vector.message},
+                expected: crate::jobj! {"hex" => hex(&vector.bytes), "roundTrip" => true},
             },
             vec![("message.pb", vector.bytes)],
         );
@@ -374,45 +354,25 @@ pub fn populate(tree: &mut Tree) {
             description: "Zero is UNSPECIFIED for every enum and is never accepted on a \
                           required enum field. Any other unknown value is a hard error."
                 .to_string(),
-            input: Json::object(vec![]),
-            expected: Json::object(vec![
-                (
-                    "SessionKind",
-                    Json::Array(
+            input: crate::jobj!{},
+            expected: crate::jobj!{"SessionKind" => Json::Array(
                         [SessionKind::Public, SessionKind::Controller]
                             .iter()
                             .map(|k| {
-                                Json::object(vec![
-                                    ("wire", Json::Unsigned(k.wire_value() as u64)),
-                                    (
-                                        "text",
-                                        Json::str(match k {
+                                crate::jobj!{"wire" => k.wire_value() as u64, "text" => match k {
                                             SessionKind::Public => "public",
                                             SessionKind::Controller => "controller",
-                                        }),
-                                    ),
-                                ])
+                                        }}
                             })
                             .collect(),
-                    ),
-                ),
-                (
-                    "Api",
-                    Json::Array(
+                    ), "Api" => Json::Array(
                         Api::ALL
                             .iter()
                             .map(|a| {
-                                Json::object(vec![
-                                    ("wire", Json::Unsigned(a.wire_value() as u64)),
-                                    ("text", Json::str(a.as_str())),
-                                ])
+                                crate::jobj!{"wire" => a.wire_value() as u64, "text" => a.as_str()}
                             })
                             .collect(),
-                    ),
-                ),
-                (
-                    "Status",
-                    Json::Array(
+                    ), "Status" => Json::Array(
                         [
                             Status::Ok,
                             Status::Refused,
@@ -423,62 +383,34 @@ pub fn populate(tree: &mut Tree) {
                         ]
                         .iter()
                         .map(|s| {
-                            Json::object(vec![
-                                ("wire", Json::Unsigned(s.wire_value() as u64)),
-                                ("text", Json::str(s.as_str())),
-                            ])
+                            crate::jobj!{"wire" => s.wire_value() as u64, "text" => s.as_str()}
                         })
                         .collect(),
-                    ),
-                ),
-                (
-                    "JobEventKind",
-                    Json::Array(
+                    ), "JobEventKind" => Json::Array(
                         JobEventKind::ALL
                             .iter()
                             .map(|k| {
-                                Json::object(vec![("wire", Json::Unsigned(k.wire_value() as u64))])
+                                crate::jobj!{"wire" => k.wire_value() as u64}
                             })
                             .collect(),
-                    ),
-                ),
-                (
-                    "ManagedControlAction",
-                    Json::Array(
+                    ), "ManagedControlAction" => Json::Array(
                         ManagedControlAction::ALL
                             .iter()
                             .map(|a| {
-                                Json::object(vec![
-                                    ("wire", Json::Unsigned(a.wire_value() as u64)),
-                                    ("text", Json::str(a.as_str())),
-                                ])
+                                crate::jobj!{"wire" => a.wire_value() as u64, "text" => a.as_str()}
                             })
                             .collect(),
-                    ),
-                ),
-                (
-                    "publicSessionMayCall",
-                    Json::strs(
+                    ), "publicSessionMayCall" => Json::strs(
                         Api::ALL
                             .iter()
                             .filter(|a| SessionKind::Public.may_call(**a))
                             .map(|a| a.as_str()),
-                    ),
-                ),
-                (
-                    "controllerOnly",
-                    Json::strs(
+                    ), "controllerOnly" => Json::strs(
                         Api::ALL
                             .iter()
                             .filter(|a| !SessionKind::Public.may_call(**a))
                             .map(|a| a.as_str()),
-                    ),
-                ),
-                (
-                    "forbiddenControlReceiptFacts",
-                    Json::strs(arkforge_ipc::messages::FORBIDDEN_CONTROL_RECEIPT_FACTS),
-                ),
-            ]),
+                    ), "forbiddenControlReceiptFacts" => Json::strs(arkforge_ipc::messages::FORBIDDEN_CONTROL_RECEIPT_FACTS)},
         },
         Vec::new(),
     );
@@ -584,28 +516,17 @@ pub fn populate(tree: &mut Tree) {
         number += 1;
         // Decode as Hello unless the title says Request/string; the Hello and
         // Request decoders share the reader, so the class is the same.
-        let outcome: Result<Json, WireError> =
-            if case.requirement == "AF-IPC-016" || case.title.starts_with("wire-type") {
-                Request::decode(&case.bytes).map(|r| {
-                    Json::object(vec![
-                        ("result", Json::str("accept")),
-                        ("requestId", Json::str(r.request_id)),
-                        ("api", Json::str(r.api.as_str())),
-                    ])
+        let outcome: Result<Json, WireError> = if case.requirement == "AF-IPC-016"
+            || case.title.starts_with("wire-type")
+        {
+            Request::decode(&case.bytes).map(|r| {
+                    crate::jobj!{"result" => "accept", "requestId" => r.request_id, "api" => r.api.as_str()}
                 })
-            } else {
-                Hello::decode(&case.bytes).map(|h| {
-                    Json::object(vec![
-                        ("result", Json::str("accept")),
-                        ("protocolMajor", Json::Unsigned(h.protocol_major as u64)),
-                        ("protocolMinor", Json::Unsigned(h.protocol_minor as u64)),
-                        (
-                            "sessionKind",
-                            Json::Unsigned(h.session_kind.wire_value() as u64),
-                        ),
-                    ])
+        } else {
+            Hello::decode(&case.bytes).map(|h| {
+                    crate::jobj!{"result" => "accept", "protocolMajor" => h.protocol_major as u64, "protocolMinor" => h.protocol_minor as u64, "sessionKind" => h.session_kind.wire_value() as u64}
                 })
-            };
+        };
         let expected = match outcome {
             Ok(json) => json,
             Err(error) => wire_error_class(&error),
@@ -623,10 +544,7 @@ pub fn populate(tree: &mut Tree) {
                 requirements: vec![case.requirement],
                 kind: "decode",
                 description: format!("Decode the bytes as `{decoder}`."),
-                input: Json::object(vec![
-                    ("decoder", Json::str(decoder)),
-                    ("hex", Json::str(hex(&case.bytes))),
-                ]),
+                input: crate::jobj! {"decoder" => decoder, "hex" => hex(&case.bytes)},
                 expected,
             },
             Vec::new(),
@@ -651,40 +569,15 @@ pub fn populate(tree: &mut Tree) {
                  frame is.",
                 wire::MAX_FRAME_BYTES
             ),
-            input: Json::object(vec![("message", Json::str(case_id("PB", 1)))]),
-            expected: Json::object(vec![
-                ("hex", Json::str(hex(&frame))),
-                (
-                    "maxFrameBytes",
-                    Json::Unsigned(wire::MAX_FRAME_BYTES as u64),
-                ),
-                (
-                    "protocolMajor",
-                    Json::Unsigned(arkforge_ipc::PROTOCOL_MAJOR as u64),
-                ),
-                (
-                    "protocolMinor",
-                    Json::Unsigned(arkforge_ipc::PROTOCOL_MINOR as u64),
-                ),
-                (
-                    "negotiation",
-                    Json::Array(
+            input: crate::jobj!{"message" => case_id("PB", 1)},
+            expected: crate::jobj!{"hex" => hex(&frame), "maxFrameBytes" => wire::MAX_FRAME_BYTES as u64, "protocolMajor" => arkforge_ipc::PROTOCOL_MAJOR as u64, "protocolMinor" => arkforge_ipc::PROTOCOL_MINOR as u64, "negotiation" => Json::Array(
                         [(1u32, 0u32), (1, 7), (2, 0), (0, 0)]
                             .iter()
                             .map(|(major, minor)| {
-                                Json::object(vec![
-                                    ("peerMajor", Json::Unsigned(*major as u64)),
-                                    ("peerMinor", Json::Unsigned(*minor as u64)),
-                                    (
-                                        "accepted",
-                                        Json::Bool(arkforge_ipc::negotiate(*major, *minor).is_ok()),
-                                    ),
-                                ])
+                                crate::jobj!{"peerMajor" => *major as u64, "peerMinor" => *minor as u64, "accepted" => arkforge_ipc::negotiate(*major, *minor).is_ok()}
                             })
                             .collect(),
-                    ),
-                ),
-            ]),
+                    )},
         },
         vec![("frame.bin", frame)],
     );

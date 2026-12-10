@@ -65,65 +65,70 @@ pub struct PermitLedger {
 impl PermitLedger {
     /// Replays the journal into per-permit dispositions.
     pub fn from_journal(journal: &Journal) -> Self {
-        Self::from_records(journal.records().iter())
+        journal.permit_ledger().clone()
     }
 
-    fn from_records<'a>(records: impl IntoIterator<Item = &'a JournalRecord>) -> Self {
-        let mut permits: BTreeMap<String, PermitDisposition> = BTreeMap::new();
-        for record in records {
-            let Some(permit_id) = fact_value(record.facts.as_slice(), fact::PERMIT_ID) else {
-                continue;
-            };
-            let entry = permits
-                .entry(permit_id.to_string())
-                .or_insert(PermitDisposition::Unseen);
-            match record.kind {
-                JournalRecordKind::StepPermitAccepted => {
-                    if matches!(entry, PermitDisposition::Unseen) {
-                        *entry = PermitDisposition::AcceptedIntentNotDurable;
-                    }
+    pub(crate) fn apply_record(&mut self, record: &JournalRecord) {
+        let Some(permit_id) = fact_value(record.facts.as_slice(), fact::PERMIT_ID) else {
+            return;
+        };
+        let entry = self
+            .permits
+            .entry(permit_id.to_string())
+            .or_insert(PermitDisposition::Unseen);
+        match record.kind {
+            JournalRecordKind::StepPermitAccepted => {
+                if matches!(entry, PermitDisposition::Unseen) {
+                    *entry = PermitDisposition::AcceptedIntentNotDurable;
                 }
-                JournalRecordKind::StepIntentRecorded => {
-                    if matches!(
-                        entry,
-                        PermitDisposition::Unseen
-                            | PermitDisposition::AcceptedIntentNotDurable
-                            | PermitDisposition::IntentDurable
-                    ) {
-                        *entry = PermitDisposition::IntentDurable;
-                    }
+            }
+            JournalRecordKind::StepIntentRecorded => {
+                if matches!(
+                    entry,
+                    PermitDisposition::Unseen
+                        | PermitDisposition::AcceptedIntentNotDurable
+                        | PermitDisposition::IntentDurable
+                ) {
+                    *entry = PermitDisposition::IntentDurable;
                 }
-                JournalRecordKind::PermitConsuming | JournalRecordKind::ExternalDispatchStarted => {
-                    if !matches!(entry, PermitDisposition::Consumed { .. }) {
+            }
+            JournalRecordKind::PermitConsuming | JournalRecordKind::ExternalDispatchStarted => {
+                if !matches!(entry, PermitDisposition::Consumed { .. }) {
+                    *entry = PermitDisposition::ConsumingOutcomeUnknown;
+                }
+            }
+            // The semantic receipt is the durable proof that settles the
+            // external effect. `permitConsumed` is the following marker,
+            // but a crash between those two durable appends must still be
+            // recovered from the receipt rather than called unknown.
+            JournalRecordKind::SemanticReceiptRecorded | JournalRecordKind::PermitConsumed
+                if !matches!(entry, PermitDisposition::Consumed { .. }) =>
+            {
+                match fact_value(record.facts.as_slice(), fact::RECEIPT_DIGEST)
+                    .filter(|digest| !digest.is_empty())
+                {
+                    Some(receipt) => {
+                        *entry = PermitDisposition::Consumed {
+                            receipt_digest: receipt.to_string(),
+                        };
+                    }
+                    None => {
+                        // A record that claims a receipt but cannot
+                        // name it is not proof of a settled effect.
                         *entry = PermitDisposition::ConsumingOutcomeUnknown;
                     }
                 }
-                // The semantic receipt is the durable proof that settles the
-                // external effect. `permitConsumed` is the following marker,
-                // but a crash between those two durable appends must still be
-                // recovered from the receipt rather than called unknown.
-                JournalRecordKind::SemanticReceiptRecorded | JournalRecordKind::PermitConsumed
-                    if !matches!(entry, PermitDisposition::Consumed { .. }) =>
-                {
-                    match fact_value(record.facts.as_slice(), fact::RECEIPT_DIGEST)
-                        .filter(|digest| !digest.is_empty())
-                    {
-                        Some(receipt) => {
-                            *entry = PermitDisposition::Consumed {
-                                receipt_digest: receipt.to_string(),
-                            };
-                        }
-                        None => {
-                            // A record that claims a receipt but cannot
-                            // name it is not proof of a settled effect.
-                            *entry = PermitDisposition::ConsumingOutcomeUnknown;
-                        }
-                    }
-                }
-                _ => {}
             }
+            _ => {}
         }
-        PermitLedger { permits }
+    }
+
+    fn from_records<'a>(records: impl IntoIterator<Item = &'a JournalRecord>) -> Self {
+        let mut ledger = PermitLedger::default();
+        for record in records {
+            ledger.apply_record(record);
+        }
+        ledger
     }
 
     pub fn disposition(&self, permit_id: &str) -> PermitDisposition {
@@ -240,25 +245,66 @@ impl CrashDisposition {
             return CrashDisposition::Concluded(state);
         }
 
-        // Jobs admit steps serially, so the permit named by the newest record
-        // is the current step and decides the row. Earlier permits must already
-        // have checkpointed before a later permit can exist.
         let ledger = PermitLedger::from_records(records.iter().copied());
-        let mut newest_permit: Option<&str> = None;
-        for record in records.iter().rev() {
-            if let Some(permit_id) = fact_value(record.facts.as_slice(), fact::PERMIT_ID) {
-                newest_permit = Some(permit_id);
-                break;
+
+        // CRASH-01: Any unresolved permit anywhere in this job's durable
+        // history forces OutcomeUnknown — a later accepted or checkpointed
+        // permit cannot mask an earlier unresolved external intent.
+        if let Some(unresolved_id) = records
+            .iter()
+            .rev()
+            .filter_map(|record| fact_value(record.facts.as_slice(), fact::PERMIT_ID))
+            .find(|pid| {
+                matches!(
+                    ledger.disposition(pid),
+                    PermitDisposition::IntentDurable | PermitDisposition::ConsumingOutcomeUnknown
+                )
+            })
+        {
+            return CrashDisposition::OutcomeUnknown {
+                permit_id: unresolved_id.to_string(),
+            };
+        }
+
+        // CRASH-02: A checkpoint recorded before a permit's first settling
+        // receipt violates the durable journal ordering contract; classify
+        // OutcomeUnknown rather than trusting out-of-order history.
+        let first_receipt_index = |pid: &str| -> Option<usize> {
+            records.iter().position(|record| {
+                matches!(
+                    record.kind,
+                    JournalRecordKind::SemanticReceiptRecorded | JournalRecordKind::PermitConsumed
+                ) && fact_value(record.facts.as_slice(), fact::PERMIT_ID) == Some(pid)
+                    && fact_value(record.facts.as_slice(), fact::RECEIPT_DIGEST)
+                        .is_some_and(|digest| !digest.is_empty())
+            })
+        };
+        for (idx, record) in records.iter().enumerate() {
+            if record.kind == JournalRecordKind::StepCheckpointed
+                && let Some(pid) = fact_value(record.facts.as_slice(), fact::PERMIT_ID)
+                && first_receipt_index(pid).is_none_or(|receipt_idx| idx < receipt_idx)
+            {
+                return CrashDisposition::OutcomeUnknown {
+                    permit_id: pid.to_string(),
+                };
             }
         }
 
-        let Some(permit_id) = newest_permit else {
+        // Jobs admit steps serially, so once all earlier permits are settled
+        // and properly ordered, the newest permit decides the remaining row.
+        let Some(permit_id) = records
+            .iter()
+            .rev()
+            .find_map(|record| fact_value(record.facts.as_slice(), fact::PERMIT_ID))
+        else {
             return CrashDisposition::SafeToCancel;
         };
 
-        let checkpointed = records.iter().any(|record| {
-            record.kind == JournalRecordKind::StepCheckpointed
-                && fact_value(record.facts.as_slice(), fact::PERMIT_ID) == Some(permit_id)
+        let checkpointed_after_receipt = first_receipt_index(permit_id).is_some_and(|rcpt_idx| {
+            records[rcpt_idx + 1..].iter().any(|record| {
+                record.kind == JournalRecordKind::StepCheckpointed
+                    && fact_value(record.facts.as_slice(), fact::PERMIT_ID) == Some(permit_id)
+            })
         });
 
         match ledger.disposition(permit_id) {
@@ -268,15 +314,12 @@ impl CrashDisposition {
                     permit_id: permit_id.to_string(),
                 }
             }
-            // An intent that is durable and never consumed is the same crash
-            // window as one consumed without a receipt: from the journal alone,
-            // "about to dispatch" and "dispatched" are indistinguishable.
             PermitDisposition::IntentDurable | PermitDisposition::ConsumingOutcomeUnknown => {
                 CrashDisposition::OutcomeUnknown {
                     permit_id: permit_id.to_string(),
                 }
             }
-            PermitDisposition::Consumed { .. } if checkpointed => {
+            PermitDisposition::Consumed { .. } if checkpointed_after_receipt => {
                 CrashDisposition::ReplayFromCheckpoint
             }
             PermitDisposition::Consumed { .. } => {

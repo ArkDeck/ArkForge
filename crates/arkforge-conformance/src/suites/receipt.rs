@@ -34,15 +34,8 @@ fn emit(tree: &mut Tree, number: u32, title: &str, receipt: ActionReceiptSummary
             requirements: vec!["AF-DIG-012", "AF-ENG-011"],
             kind: "digest",
             description: "Encode the ActionReceipt semantic body as deterministic CBOR, then compute SHA-256(arkforge/v1/action-receipt\\0 || body). Protobuf bytes and transport evidence alone are not the receipt identity.".to_string(),
-            input: Json::object(vec![
-                ("bodyFile", Json::str("receipt.cbor")),
-                ("bodySha256", Json::str(sha256(&body).to_hex())),
-            ]),
-            expected: Json::object(vec![
-                ("domain", Json::str(domain_text())),
-                ("receiptDigest", Json::str(digest.to_hex())),
-                ("diag", Json::str(diag(&decode_canonical(&body).unwrap()))),
-            ]),
+            input: crate::jobj!{"bodyFile" => "receipt.cbor", "bodySha256" => sha256(&body).to_hex()},
+            expected: crate::jobj!{"domain" => domain_text(), "receiptDigest" => digest.to_hex(), "diag" => diag(&decode_canonical(&body).unwrap())},
         },
         vec![("receipt.cbor", body)],
     );
@@ -134,17 +127,11 @@ pub fn populate(tree: &mut Tree) {
             requirements: vec!["AF-DIG-006", "AF-DIG-012"],
             kind: "verify",
             description: "Facts encode as one CBOR map. Equal fact keys MUST reject the whole receipt; a port may not keep the first or last value.".to_string(),
-            input: Json::object(vec![(
-                "facts",
-                Json::Array(vec![
+            input: crate::jobj!{"facts" => Json::Array(vec![
                     Json::Array(vec![Json::str("partition"), Json::str("system")]),
                     Json::Array(vec![Json::str("partition"), Json::str("vendor")]),
-                ]),
-            )]),
-            expected: Json::object(vec![
-                ("result", Json::str("reject")),
-                ("errorClass", Json::str("CBOR_DUPLICATE_MAP_KEY")),
-            ]),
+                ])},
+            expected: crate::jobj!{"result" => "reject", "errorClass" => "CBOR_DUPLICATE_MAP_KEY"},
         },
         Vec::new(),
     );
@@ -172,11 +159,8 @@ pub fn populate(tree: &mut Tree) {
             requirements: vec!["AF-ID-001", "AF-DIG-012"],
             kind: "verify",
             description: "Fact values are explicit free text; fact keys are identifiers and must match [A-Za-z0-9._:-]{1,128}. Reject before hashing.".to_string(),
-            input: Json::object(vec![("factKey", Json::str("has whitespace"))]),
-            expected: Json::object(vec![
-                ("result", Json::str("reject")),
-                ("errorClass", Json::str("CBOR_MODEL_VIOLATION")),
-            ]),
+            input: crate::jobj!{"factKey" => "has whitespace"},
+            expected: crate::jobj!{"result" => "reject", "errorClass" => "CBOR_MODEL_VIOLATION"},
         },
         Vec::new(),
     );

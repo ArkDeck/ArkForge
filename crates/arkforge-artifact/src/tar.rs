@@ -142,6 +142,8 @@ pub struct TarReader<R: Read> {
     /// Path override from a pax `path=` record or a GNU `L` header.
     next_path_override: Option<String>,
     next_size_override: Option<u64>,
+    /// Reused 64 KiB scratch buffer for member body streaming and skipping.
+    scratch: Vec<u8>,
 }
 
 impl<R: Read> TarReader<R> {
@@ -154,6 +156,7 @@ impl<R: Read> TarReader<R> {
             finished: false,
             next_path_override: None,
             next_size_override: None,
+            scratch: Vec::new(),
         }
     }
 
@@ -274,10 +277,12 @@ impl<R: Read> TarReader<R> {
         let mut hasher = Sha256::new();
         let mut remaining = self.pending_body;
         let mut observed = 0u64;
-        let mut chunk = vec![0u8; 64 * 1024];
+        if self.scratch.is_empty() {
+            self.scratch = vec![0u8; 64 * 1024];
+        }
         while remaining > 0 {
-            let want = chunk.len().min(remaining as usize);
-            let count = self.source.read(&mut chunk[..want])?;
+            let want = self.scratch.len().min(remaining as usize);
+            let count = self.source.read(&mut self.scratch[..want])?;
             if count == 0 {
                 return Err(ArchiveError::MemberSizeMismatch {
                     path: header.path.clone(),
@@ -285,8 +290,9 @@ impl<R: Read> TarReader<R> {
                     observed,
                 });
             }
-            hasher.update(&chunk[..count]);
-            sink(&chunk[..count]);
+            let slice = &self.scratch[..count];
+            hasher.update(slice);
+            sink(slice);
             observed += count as u64;
             remaining -= count as u64;
         }
@@ -299,13 +305,39 @@ impl<R: Read> TarReader<R> {
         })
     }
 
+    /// Consumes the current member's body without hashing it.
+    pub fn skip_member_body(&mut self, header: &TarMemberHeader) -> Result<(), ArchiveError> {
+        let mut remaining = self.pending_body;
+        let mut observed = 0u64;
+        if self.scratch.is_empty() {
+            self.scratch = vec![0u8; 64 * 1024];
+        }
+        while remaining > 0 {
+            let want = self.scratch.len().min(remaining as usize);
+            let count = self.source.read(&mut self.scratch[..want])?;
+            if count == 0 {
+                return Err(ArchiveError::MemberSizeMismatch {
+                    path: header.path.clone(),
+                    declared: header.size,
+                    observed,
+                });
+            }
+            observed += count as u64;
+            remaining -= count as u64;
+        }
+        self.pending_body = 0;
+        self.consume_padding()
+    }
+
     fn skip_pending(&mut self) -> Result<(), ArchiveError> {
         if self.pending_body > 0 {
             let mut remaining = self.pending_body;
-            let mut chunk = vec![0u8; 64 * 1024];
+            if self.scratch.is_empty() {
+                self.scratch = vec![0u8; 64 * 1024];
+            }
             while remaining > 0 {
-                let want = chunk.len().min(remaining as usize);
-                let count = self.source.read(&mut chunk[..want])?;
+                let want = self.scratch.len().min(remaining as usize);
+                let count = self.source.read(&mut self.scratch[..want])?;
                 if count == 0 {
                     return Err(ArchiveError::ArchiveInvalid(
                         "archive ends inside a member body".into(),
@@ -322,10 +354,11 @@ impl<R: Read> TarReader<R> {
         if self.pending_padding == 0 {
             return Ok(());
         }
-        let mut padding = vec![0u8; self.pending_padding];
+        let mut padding = [0u8; BLOCK];
+        let pad_len = self.pending_padding;
         let mut filled = 0usize;
-        while filled < padding.len() {
-            let count = self.source.read(&mut padding[filled..])?;
+        while filled < pad_len {
+            let count = self.source.read(&mut padding[filled..pad_len])?;
             if count == 0 {
                 return Err(ArchiveError::ArchiveInvalid(
                     "archive ends inside member block padding".into(),
@@ -377,12 +410,17 @@ impl<R: Read> TarReader<R> {
                 .ok_or_else(|| {
                     ArchiveError::ArchiveInvalid("pax record length is not a number".into())
                 })?;
-            if length < space + 2 || cursor + length > records.len() {
+            let Some(end) = cursor.checked_add(length) else {
+                return Err(ArchiveError::ArchiveInvalid(
+                    "pax record length is out of range".into(),
+                ));
+            };
+            if length < space + 2 || end > records.len() {
                 return Err(ArchiveError::ArchiveInvalid(
                     "pax record length is out of range".into(),
                 ));
             }
-            let body = &records[cursor + space + 1..cursor + length - 1];
+            let body = &records[cursor + space + 1..end - 1];
             if let Some(equals) = body.iter().position(|byte| *byte == b'=') {
                 let key = &body[..equals];
                 let value = &body[equals + 1..];
@@ -476,6 +514,11 @@ fn strip_nul(bytes: &[u8]) -> &[u8] {
 
 fn header_path(header: &[u8; BLOCK]) -> Result<String, ArchiveError> {
     let name = strip_nul(&header[0..100]);
+    if name.starts_with(b"/") {
+        return Err(ArchiveError::PathAbsolute(
+            String::from_utf8_lossy(name).into_owned(),
+        ));
+    }
     let prefix = strip_nul(&header[345..500]);
     let magic = &header[257..262];
     let mut raw = Vec::new();
@@ -560,9 +603,17 @@ fn verify_checksum(header: &[u8; BLOCK]) -> Result<(), ArchiveError> {
 }
 
 fn parse_octal(field: &[u8], name: &str) -> Result<u64, ArchiveError> {
+    if field.is_empty() {
+        return Ok(0);
+    }
     // GNU base-256 encoding for values that do not fit in the octal field.
     if field[0] & 0x80 != 0 {
-        let mut value = 0u64;
+        if field[0] & 0x40 != 0 {
+            return Err(ArchiveError::ArchiveInvalid(format!(
+                "{name} field is negative in base-256 encoding"
+            )));
+        }
+        let mut value = (field[0] & 0x7f) as u64;
         for byte in &field[1..] {
             value = value
                 .checked_mul(256)
@@ -573,15 +624,21 @@ fn parse_octal(field: &[u8], name: &str) -> Result<u64, ArchiveError> {
         }
         return Ok(value);
     }
-    let text: String = field
+    let start = field
         .iter()
-        .take_while(|byte| **byte != 0 && **byte != b' ')
-        .map(|byte| *byte as char)
-        .collect();
-    let text = text.trim();
-    if text.is_empty() {
+        .position(|byte| *byte != b' ')
+        .unwrap_or(field.len());
+    let slice = &field[start..];
+    let end = slice
+        .iter()
+        .position(|byte| *byte == 0 || *byte == b' ')
+        .unwrap_or(slice.len());
+    let digits = &slice[..end];
+    if digits.is_empty() {
         return Ok(0);
     }
+    let text = std::str::from_utf8(digits)
+        .map_err(|_| ArchiveError::ArchiveInvalid(format!("{name} field is not valid ASCII")))?;
     u64::from_str_radix(text, 8)
         .map_err(|_| ArchiveError::ArchiveInvalid(format!("{name} field is not octal: {text:?}")))
 }

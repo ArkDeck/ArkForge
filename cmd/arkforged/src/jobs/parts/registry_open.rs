@@ -73,9 +73,14 @@ impl JobRegistry {
         if envelope.public_steps.is_empty() {
             return Err(JobError::PlanHasNoSteps);
         }
-        self.counter += 1;
-        let job_id = format!("JOB-{:016X}-{:04}", now_epoch_ms, self.counter);
-        let path = self.root.join(format!("{job_id}.journal"));
+        let (job_id, path) = loop {
+            self.counter += 1;
+            let candidate = format!("JOB-{:016X}-{:04}", now_epoch_ms, self.counter);
+            let candidate_path = self.root.join(format!("{candidate}.journal"));
+            if !self.jobs.contains_key(&candidate) && !candidate_path.exists() {
+                break (candidate, candidate_path);
+            }
+        };
         let (journal, _) = DurableJournal::open(&path).map_err(JobError::Journal)?;
 
         let mut job = Job {

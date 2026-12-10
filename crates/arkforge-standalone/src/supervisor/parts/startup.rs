@@ -278,6 +278,7 @@ impl StartupLock {
             .map_err(|error| internal("create the runtime directory", error))?;
         let path = runtime_dir.join("startup.lock");
         let deadline = Instant::now() + STARTUP_LOCK_TIMEOUT;
+        let mut delay_ms = 5u64;
         loop {
             match std::fs::OpenOptions::new()
                 .write(true)
@@ -302,7 +303,8 @@ impl StartupLock {
                         let _ = std::fs::remove_file(&path);
                         continue;
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                    delay_ms = (delay_ms * 2).min(50);
                 }
                 Err(error) => {
                     return Err(internal("take the runtime startup lock", error));
