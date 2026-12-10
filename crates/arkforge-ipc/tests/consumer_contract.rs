@@ -164,7 +164,7 @@ fn the_api_versions_file_matches_the_ipc_contract() {
         "protocolVersion: \"1.0\"",
         &format!("contractTag: {CONTRACT_TAG}"),
         "cargoPackage: \"0.1.0\"",
-        "specVersion: 1.0.0-draft.4",
+        "specVersion: 1.0.0-draft.5",
     ] {
         assert!(
             versions.contains(needle),

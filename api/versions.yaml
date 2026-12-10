@@ -14,4 +14,4 @@ arkdeckContract: arkforge.arkdeck-contract/1.0.0
 mappingTable: arkforge.arkdeck-step-map/v1
 controlTable: arkforge.arkdeck-control-map/v1
 cargoPackage: "0.1.0"
-specVersion: 1.0.0-draft.4
+specVersion: 1.0.0-draft.5

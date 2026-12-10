@@ -22,8 +22,6 @@ const RECOVERY_BUDGET_MS: u64 = 4 * 60 * 60 * 1000;
 
 #[path = "recovery_budget.rs"]
 mod budget;
-#[path = "recovery_identity.rs"]
-mod identity;
 
 fn blocked(reason: impl std::fmt::Display) -> StandaloneError {
     StandaloneError::new("RECOVERY_PROOF_REQUIRED", reason.to_string(), 3, false)
@@ -40,7 +38,6 @@ struct Proof {
     expires_at: u64,
     additional_sources: Vec<Proof>,
     budget: Option<budget::Seal>,
-    identity_migration: Option<identity::Migration>,
 }
 
 impl Proof {
@@ -58,9 +55,6 @@ impl Proof {
         }
         if let Some(budget) = &self.budget {
             wire::write_message(&mut out, 9, &budget.encode());
-        }
-        if let Some(migration) = &self.identity_migration {
-            wire::write_message(&mut out, 10, &migration.encode());
         }
         out
     }
@@ -84,7 +78,6 @@ impl Proof {
             expires_at: 0,
             additional_sources: Vec::new(),
             budget: None,
-            identity_migration: None,
         };
         let mut reader = wire::Reader::new(input);
         while let Some((field, value)) = reader.next_field().map_err(blocked)? {
@@ -108,11 +101,6 @@ impl Proof {
                 }
                 9 if allow_set => {
                     out.budget = Some(budget::Seal::decode(value.as_bytes().map_err(blocked)?)?);
-                }
-                10 => {
-                    out.identity_migration = Some(identity::Migration::decode(
-                        value.as_bytes().map_err(blocked)?,
-                    )?);
                 }
                 _ => return Err(blocked("Unrecognized recovery proof field.")),
             }
@@ -169,13 +157,6 @@ fn path(runtime: &Path, id: &str, extension: &str) -> PathBuf {
 
 fn require_plain(path: &Path, directory: bool) -> Result<(), StandaloneError> {
     let metadata = std::fs::symlink_metadata(path).map_err(blocked)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Err(blocked("Recovery storage refuses reparse points."));
-        }
-    }
     if metadata.file_type().is_symlink()
         || (directory && !metadata.is_dir())
         || (!directory && !metadata.is_file())
@@ -402,7 +383,7 @@ fn fresh_identity(
     lineage: &ActiveTargetLineage,
     profile: &str,
     device: &str,
-) -> Result<Option<identity::Migration>, StandaloneError> {
+) -> Result<(), StandaloneError> {
     if profile != old.profile_id {
         return Err(blocked(
             "Recovery must use the original profile and exact current target lineage.",
@@ -419,11 +400,7 @@ fn fresh_identity(
         return Err(blocked("The recovery target is ambiguous."));
     }
     let probe = public.device_probe(device, profile)?;
-    if validate_observations(lineage, observation, &probe).is_ok() {
-        Ok(None)
-    } else {
-        identity::fresh(lineage, observation, &probe).map(Some)
-    }
+    validate_observations(lineage, observation, &probe)
 }
 
 fn validate_observations(
@@ -576,15 +553,8 @@ pub(super) fn authorize(
             .as_ref()
             .ok_or_else(|| blocked("Missing source evidence."))?;
         let (old, lineage, permit_hash) = source_records(runtime, &job, source)?;
-        let identity_migration =
-            fresh_identity(public, &old, &lineage, &new.profile_id, &new.device_id)?;
-        validate_replacement(
-            &old,
-            &lineage,
-            &new,
-            &assessment,
-            identity_migration.as_ref(),
-        )?;
+        fresh_identity(public, &old, &lineage, &new.profile_id, &new.device_id)?;
+        validate_replacement(&old, &lineage, &new, &assessment)?;
         proofs.push(Proof {
             assessment,
             source_authority: sha256(&encode_authority_plan(&old)).as_bytes().to_vec(),
@@ -597,7 +567,6 @@ pub(super) fn authorize(
                 .min(plan.expires_at_epoch_ms),
             additional_sources: Vec::new(),
             budget: None,
-            identity_migration,
         });
     }
     let mut proof = proofs.remove(0);
@@ -613,17 +582,12 @@ fn validate_replacement(
     lineage: &ActiveTargetLineage,
     new: &AuthorityPlanRecord,
     assessment: &SupersedingRecoveryAssessment,
-    migration: Option<&identity::Migration>,
 ) -> Result<(), StandaloneError> {
-    if let Some(migration) = migration {
-        migration.validate(lineage, new)?;
-    } else if new.topology_sha256 != old.topology_sha256
+    if new.topology_sha256 != old.topology_sha256
         || new.device_id != lineage.current_device_id
         || new.stable_identity_sha256 != lineage.current_stable_identity_sha256
     {
-        return Err(blocked(
-            "Recovery requires the exact original identity or a sealed live same-device topology migration.",
-        ));
+        return Err(blocked("Recovery requires the exact original identity."));
     }
     if new.plan.execution_purpose != "supersedingRecovery"
         || new.supersedes_job_id.is_empty()
@@ -692,13 +656,7 @@ fn validate_source_seals(
         .as_ref()
         .ok_or_else(|| blocked("Missing source proof."))?;
     let (old, lineage, permit_hash) = source_records(runtime, &proof.assessment.job_id, source)?;
-    validate_replacement(
-        &old,
-        &lineage,
-        record,
-        &proof.assessment,
-        proof.identity_migration.as_ref(),
-    )?;
+    validate_replacement(&old, &lineage, record, &proof.assessment)?;
     if proof.source_authority != sha256(&encode_authority_plan(&old)).as_bytes()
         || proof.source_lineage != lineage_digest(&lineage)
         || proof.source_permit != permit_hash
@@ -745,18 +703,13 @@ pub(super) fn before_start(
                 .as_ref()
                 .ok_or_else(|| blocked("Missing source proof."))?,
         )?;
-        let migration = fresh_identity(
+        fresh_identity(
             public,
             &old,
             &lineage,
             &record.profile_id,
             &record.device_id,
         )?;
-        if migration != source.identity_migration {
-            return Err(blocked(
-                "Fresh topology migration differs from the sealed identity proof.",
-            ));
-        }
     }
     reserve_sources(runtime, &proof)
 }

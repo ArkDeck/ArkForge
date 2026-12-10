@@ -30,8 +30,8 @@ Community documents in this repository are English.
 ## Set up
 
 The toolchain is pinned by `rust-toolchain.toml` (Rust stable, minimum
-1.100.1, Edition 2024). Supported CI hosts are macOS and Windows x64. Linux
-has no native USB backend.
+1.100.1, Edition 2024). The supported host is macOS. Linux and Windows are not
+supported hosts.
 
 ```bash
 git clone https://github.com/ArkDeck/ArkForge.git
@@ -60,10 +60,7 @@ wraps the commands below. It is not a runtime dependency.
 | `just ci` | The host checks in [`.github/workflows/rust.yml`](.github/workflows/rust.yml) |
 
 `just ci` checks formatting, runs the preboot and boot-loop script tests,
-clippy, `cargo test --workspace --all-targets`, and `swift test`. Windows
-packaging parse and no-hardware acceptance guards live in
-[`.github/workflows/windows.yml`](.github/workflows/windows.yml) and run on
-the Windows runner.
+clippy, `cargo test --workspace --all-targets`, and `swift test`.
 
 For a tight loop while editing one crate:
 

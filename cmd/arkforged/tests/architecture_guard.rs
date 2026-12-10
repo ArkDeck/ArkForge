@@ -88,7 +88,7 @@ fn the_dependency_direction_matches_the_architecture() {
     let graph = dependency_graph();
     let allowed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::from([
         ("arkforge-core", BTreeSet::new()),
-        // Win32 named-pipe/ACL/CSPRNG/volume FFI is confined to this leaf.
+        // Host local IPC, owner-only storage, CSPRNG, and volume helpers live in this leaf.
         ("arkforge-platform", BTreeSet::new()),
         // CHG-2026-063: the sole IOKit/unsafe containment crate is a leaf.
         ("arkforge-usb", BTreeSet::new()),
@@ -200,10 +200,7 @@ fn unsafe_is_confined_to_the_usb_ffi_crate() {
     for directory in ["crates", "cmd"] {
         for entry in std::fs::read_dir(root.join(directory)).expect("workspace directory") {
             let entry = entry.expect("directory entry");
-            if matches!(
-                entry.file_name().to_str(),
-                Some("arkforge-usb" | "arkforge-platform")
-            ) {
+            if entry.file_name().to_str() == Some("arkforge-usb") {
                 continue;
             }
             let src = entry.path().join("src");

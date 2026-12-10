@@ -28,7 +28,7 @@ publish the contract while development continues.
 | `MAPPING_TABLE_VERSION` | `arkforge.arkdeck-step-map/v1` | Step-kind admission table. Included in contract `1.0.0`. |
 | `CONTROL_TABLE_VERSION` | `arkforge.arkdeck-control-map/v1` | Managed-control table. Included in contract `1.0.0`. |
 | Cargo package version | `0.1.0` | `HelloAck.daemon_version` only. A daemon build string. |
-| Spec draft | `1.0.0-draft.4` | Normative spec generation. Separate from this pin. |
+| Spec draft | `1.0.0-draft.5` | Normative spec generation. Separate from this pin. |
 | Profile `recovery.version` | `1.0.0` on DAYU200 | `RecoveryGuide.recovery_contract_version` and `SupersedingRecoveryAssessment.recovery_contract_version`, with the contract id and sha256. Profile data. |
 
 Package `arkforge.ipc.v1` tracks the handshake major.

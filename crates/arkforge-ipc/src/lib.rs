@@ -10,7 +10,7 @@
 //! - an unknown enum value fails closed (see `wire`).
 //!
 //! Framing is transport-agnostic. `arkforge-platform` binds owner-only Unix
-//! sockets or local-only Windows named pipes without changing these messages.
+//! sockets without changing these messages.
 //!
 //! [`contract`] is the version ArkDeck pins. `Hello` / `HelloAck` negotiate it.
 

@@ -82,17 +82,6 @@ impl CommandPort for ProcessPort {
         }
         let mut command = Command::new(&self.executable);
         command.env_clear();
-        // Windows HDC needs SystemRoot to initialize its local client. With
-        // an empty environment even `list targets` hangs. Keep only this OS
-        // prerequisite; PATH and HDC endpoint/configuration overrides remain
-        // excluded, and the executable is still absolute and hash-bound.
-        #[cfg(windows)]
-        {
-            let system_root = std::env::var_os("SystemRoot")
-                .filter(|value| !value.is_empty())
-                .ok_or(ControlFailure::CommandUnavailable)?;
-            command.env("SystemRoot", system_root);
-        }
         if Instant::now() >= deadline {
             return Err(ControlFailure::DeadlineExceeded);
         }
@@ -109,9 +98,9 @@ impl CommandPort for ProcessPort {
             let _ = child.wait();
             return Err(ControlFailure::CommandFailed);
         };
-        // Drain while the client runs: mount metadata can exceed a Windows
-        // anonymous pipe's buffer. Waiting for exit before reading deadlocks.
-        // Read at most LIMIT+1 and make overflow a bounded, explicit failure.
+        // Drain while the client runs: mount metadata can fill the pipe buffer,
+        // and waiting for exit before reading deadlocks. Read at most LIMIT+1
+        // and make overflow a bounded, explicit failure.
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         if std::thread::Builder::new()
             .name("hdc-output".into())
@@ -946,39 +935,6 @@ mod tests {
             ),
             Ok("serial".into())
         );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "child-process assertion, launched by windows_process_keeps_only_os_environment"]
-    fn windows_child_environment() {
-        assert!(!std::env::var_os("SystemRoot").unwrap().is_empty());
-        for (name, _) in std::env::vars_os() {
-            assert!(name.to_string_lossy().eq_ignore_ascii_case("SystemRoot"));
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_process_keeps_only_os_environment() {
-        let executable = std::env::current_exe().unwrap();
-        let mut port = ProcessPort {
-            expected_digest: arkforged::dispatch::executable_digest(&executable).unwrap(),
-            executable,
-            working_directory: std::env::temp_dir(),
-        };
-        let output = port
-            .run(
-                &[
-                    "--exact",
-                    "hdc_control::tests::windows_child_environment",
-                    "--ignored",
-                    "--nocapture",
-                ],
-                Instant::now() + Duration::from_secs(5),
-            )
-            .unwrap();
-        assert!(String::from_utf8(output).unwrap().contains("1 passed"));
     }
 
     #[test]

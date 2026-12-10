@@ -1,11 +1,8 @@
 //! Auditable host-platform boundary for local IPC and owner-only storage.
 //!
-//! Unix uses owner-mode filesystem objects and Unix-domain sockets. Windows
-//! uses byte-mode named pipes with remote clients rejected and an explicit
-//! DACL containing only the current logon SID. All Win32 declarations and
-//! unsafe operations are confined to this crate.
+//! Uses owner-mode filesystem objects and Unix-domain sockets.
 
-#![deny(unsafe_op_in_unsafe_fn)]
+#![forbid(unsafe_code)]
 
 use std::fmt;
 use std::io::{Read, Write};
@@ -70,11 +67,10 @@ impl LocalStream {
     /// Bounds how long a single read waits for the peer to say anything.
     ///
     /// A peer that accepts the connection and then says nothing is a real
-    /// state on both hosts — a Windows `bind` publishes a connectable pipe
-    /// before the server accepts — and without a bound the read never
-    /// returns. `None` restores the blocking wait, which is what a session
-    /// that legitimately waits (a followed job, a device that takes its time)
-    /// needs once the handshake has proved someone is serving.
+    /// state, and without a bound the read never returns. `None` restores the
+    /// blocking wait, which is what a session that legitimately waits (a
+    /// followed job, a device that takes its time) needs once the handshake
+    /// has proved someone is serving.
     pub fn set_read_timeout(&mut self, timeout: Option<Duration>) -> std::io::Result<()> {
         self.inner.set_read_timeout(timeout)
     }
@@ -123,17 +119,6 @@ impl LocalListener {
 }
 
 /// Applies an owner-only access boundary to an existing filesystem object.
-/// Stops this process's standard handles from reaching any later child.
-///
-/// Call this before starting a service meant to outlive the command that
-/// starts it. On Windows a child inherits the parent's standard handles even
-/// when it is given its own, and a service holding a captured stdout keeps the
-/// capturing process waiting long after the command itself exited. Unix closes
-/// these on exec already, so there it is a no-op.
-pub fn detach_standard_handles() -> std::io::Result<()> {
-    platform::detach_standard_handles()
-}
-
 pub fn protect_path(path: &Path, directory: bool) -> std::io::Result<()> {
     platform::protect_path(path, directory)
 }
@@ -143,16 +128,7 @@ pub fn fill_random(bytes: &mut [u8]) -> std::io::Result<()> {
     platform::fill_random(bytes)
 }
 
-/// Verifies that Windows trusts the file's Authenticode signature without
-/// allowing the check to trigger network retrieval. Other hosts report that
-/// this platform contract is unavailable.
-pub fn verify_trusted_signature(path: &Path) -> std::io::Result<()> {
-    platform::verify_trusted_signature(path)
-}
-
-/// Flushes directory metadata where the host exposes that primitive. Windows
-/// file and rename durability is provided by the file handles themselves; the
-/// standard Win32 directory handle has no portable `fsync` equivalent.
+/// Flushes directory metadata to durable storage.
 pub fn sync_directory(path: &Path) -> std::io::Result<()> {
     platform::sync_directory(path)
 }
@@ -251,12 +227,6 @@ mod platform {
         Ok(Listener(listener))
     }
 
-    pub fn detach_standard_handles() -> std::io::Result<()> {
-        // Every descriptor this process opens is close-on-exec already, and
-        // the standard three are replaced outright by the child's own stdio.
-        Ok(())
-    }
-
     pub fn protect_path(path: &Path, directory: bool) -> std::io::Result<()> {
         fs::set_permissions(
             path,
@@ -266,13 +236,6 @@ mod platform {
 
     pub fn fill_random(bytes: &mut [u8]) -> std::io::Result<()> {
         fs::File::open("/dev/urandom")?.read_exact(bytes)
-    }
-
-    pub fn verify_trusted_signature(_path: &Path) -> std::io::Result<()> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "Authenticode verification is available only on Windows",
-        ))
     }
 
     pub fn sync_directory(path: &Path) -> std::io::Result<()> {
@@ -309,8 +272,5 @@ mod platform {
     }
 }
 
-#[cfg(windows)]
-mod platform;
-
-#[cfg(not(any(unix, windows)))]
-compile_error!("ArkForge local IPC supports Unix and Windows hosts only");
+#[cfg(not(unix))]
+compile_error!("ArkForge local IPC supports Unix hosts only");

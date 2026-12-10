@@ -584,10 +584,8 @@ pub(crate) fn print_help_index(output: Output) {
 }
 
 fn supported_platforms_json() -> &'static str {
-    // This field describes where the command surface is supported, not the
-    // host that happened to build this binary. Keeping the complete, ordered
-    // set also makes the machine-help contract byte-identical across ports.
-    "[\"macos\",\"windows\"]"
+    // This field describes the supported host platform set, not the build host.
+    "[\"macos\"]"
 }
 
 pub(crate) fn child_specs(parent: &str) -> Vec<&'static HelpSpec> {
@@ -618,35 +616,10 @@ fn section(title: &str, values: &[&str]) {
         println!("  {value}");
     }
 }
-/// The `config set` binding example, written for the host this binary serves.
-///
-/// Absoluteness is a host judgement, and `validate_operand` applies the
-/// host's: `/usr/local/bin/hdc` names a binding on macOS and a rootless guess
-/// on Windows, where an absolute path carries a drive. One hardcoded literal
-/// would therefore publish, on one of the two supported platforms, advice that
-/// this same binary refuses.
-#[cfg(target_os = "windows")]
-const HDC_BINDING_EXAMPLE: &str =
-    r"arkforge config set hdc.path=C:\controlled-tools\hdc.exe hdc.sha256=<64-lowercase-hex>";
-#[cfg(not(target_os = "windows"))]
+/// The `config set` binding example for macOS.
 const HDC_BINDING_EXAMPLE: &str =
     "arkforge config set hdc.path=/usr/local/bin/hdc hdc.sha256=<64-lowercase-hex>";
 
-/// The `daemon run` runtime-directory example, written for the host this
-/// binary serves.
-///
-/// `--runtime-dir` carries the `<dir>` shape, so `validate_operand` never
-/// judges its absoluteness and nothing refuses `/tmp/arkforge` on Windows.
-/// That is the reason to split the literal, not a reason to leave it alone: a
-/// refusal is read, while a rooted-but-driveless path is resolved silently
-/// against whatever the current drive happens to be, and the operator learns
-/// the runtime went to `C:\tmp\arkforge` only by going looking for it. The
-/// Windows literal is per-user under LOCALAPPDATA, the location
-/// `default_runtime_dir` already chooses there, and names the runtime it
-/// creates rather than shadowing the default one.
-#[cfg(target_os = "windows")]
-const DAEMON_RUN_EXAMPLE: &str =
-    r"arkforge --runtime-dir C:\Users\you\AppData\Local\ArkForge-Foreground daemon run";
-#[cfg(not(target_os = "windows"))]
+/// The `daemon run` runtime-directory example for macOS.
 const DAEMON_RUN_EXAMPLE: &str = "arkforge --runtime-dir /tmp/arkforge daemon run";
 

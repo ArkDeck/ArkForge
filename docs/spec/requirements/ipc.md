@@ -122,14 +122,11 @@ tests: [AF-CONF-PB-009]
 
 ### AF-IPC-018 — endpoint
 status: draft
-source: crates/arkforge-platform/src/platform.rs
+source: crates/arkforge-platform/src/lib.rs
 tests: [crates/arkforge-platform/tests/local_roundtrip.rs]
 
-Unix: a Unix domain socket in the runtime directory. Windows: a byte-mode
-local-only Named Pipe (`PIPE_REJECT_REMOTE_CLIENTS`, `FILE_FLAG_FIRST_PIPE_INSTANCE`,
-an explicit DACL containing only the current logon SID; clients connect with
-identification-level SQOS). Both carry the same framing and schema; a port MUST
-NOT introduce a second business API per platform. See `ports/ipc-framing.md`.
+A Unix domain socket in the runtime directory with owner-only permissions.
+See `ports/ipc-framing.md`.
 
 ### AF-IPC-019 — terminal outcome consumers fail closed
 status: normative

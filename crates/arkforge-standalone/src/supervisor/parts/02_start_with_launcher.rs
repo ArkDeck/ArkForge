@@ -18,12 +18,6 @@ pub fn start_with_launcher(
             false,
         ));
     }
-    // The supervisor is started to outlive this command, so anything it
-    // inherits it holds for its whole life — including, on Windows, a copy of
-    // our own stdout. A caller capturing our output would then wait on a pipe
-    // the supervisor is still holding, having already seen us exit.
-    detach_standard_handles()
-        .map_err(|error| internal("detach the standard handles from the supervisor", error))?;
     let mut command = Command::new(executable);
     options.append_public_arguments(&mut command, &runtime_dir);
     command

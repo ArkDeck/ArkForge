@@ -11,7 +11,7 @@ use crate::{PROTOCOL_MAJOR, PROTOCOL_MINOR};
 ///
 /// `Hello.protocol_major` must equal [`PROTOCOL_MAJOR`]. Any minor is
 /// accepted. This string is the handshake version. Cargo package `0.1.0`
-/// (`HelloAck.daemon_version`) and spec `1.0.0-draft.4` are other identifiers.
+/// (`HelloAck.daemon_version`) and spec `1.0.0-draft.5` are other identifiers.
 pub const PROTOCOL_VERSION: &str = "1.0";
 
 /// In-process identity string for this protocol, the adapter tables reviewed

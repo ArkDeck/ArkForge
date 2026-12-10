@@ -26,8 +26,8 @@ use arkforge_ipc::messages::{
 };
 use arkforge_ipc::wire;
 use arkforge_platform::{
-    LocalChannel, LocalEndpoint, LocalListener, LocalStream, detach_standard_handles, fill_random,
-    protect_path, replace_file, sync_directory, unix_socket_path,
+    LocalChannel, LocalEndpoint, LocalListener, LocalStream, fill_random, protect_path,
+    replace_file, sync_directory, unix_socket_path,
 };
 use std::collections::BTreeMap;
 use std::io::Write;

@@ -34,14 +34,6 @@ pub struct UsbInterfaceDescriptor {
     pub vendor_name: Option<String>,
 }
 
-/// Two topology encodings observed on the same present Windows USB node.
-/// This is not a cross-mode identity assertion or a cached/ghost-device fact.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyTopologyObservation {
-    pub descriptor: UsbInterfaceDescriptor,
-    pub legacy_location_id: u32,
-}
-
 /// Exact descriptor match for the interface ArkForge is allowed to claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsbInterfaceSelector {
@@ -112,7 +104,7 @@ impl fmt::Display for UsbError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             UsbError::UnsupportedPlatform => {
-                f.write_str("native USB is available through IOKit on macOS and WinUSB on Windows")
+                f.write_str("native USB is available through IOKit on macOS")
             }
             UsbError::Enumeration(detail) => write!(f, "USB enumeration: {detail}"),
             UsbError::NoMatchingInterface(selector) => write!(
@@ -173,19 +165,6 @@ impl NativeUsb {
         platform::enumerate()
     }
 
-    pub fn observe_windows_legacy_topologies(
-        &self,
-    ) -> Result<Vec<LegacyTopologyObservation>, UsbError> {
-        #[cfg(windows)]
-        {
-            platform::observe_legacy_topologies()
-        }
-        #[cfg(not(windows))]
-        {
-            Ok(Vec::new())
-        }
-    }
-
     pub fn open_unique(
         &self,
         selector: UsbInterfaceSelector,
@@ -211,11 +190,7 @@ impl NativeUsb {
 #[cfg(target_os = "macos")]
 mod platform;
 
-#[cfg(windows)]
-#[path = "platform_windows.rs"]
-mod platform;
-
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(target_os = "macos"))]
 mod platform {
     use super::*;
 

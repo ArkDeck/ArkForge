@@ -13,7 +13,7 @@ pub(crate) fn run_status(globals: Globals) -> Result<i32, CliError> {
     // Refuse before any IPC when the host clock itself is unusable: an
     // unstampable snapshot is a failed host assessment, not a partial one.
     let captured_at_epoch_ms = now_epoch_ms()?;
-    let platform_supported = cfg!(any(target_os = "macos", target_os = "windows"));
+    let platform_supported = cfg!(target_os = "macos");
     let inspect_ready = platform_supported;
     let runtime = supervisor::status(&runtime_dir).ok();
 
