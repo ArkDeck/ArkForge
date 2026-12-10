@@ -7,7 +7,6 @@
 //! digest.
 
 use core::fmt;
-use std::collections::BTreeSet;
 
 /// A value in the canonical subset of CBOR that ArkForge digests.
 ///
@@ -67,11 +66,14 @@ impl CborValue {
     /// Encodes deterministically, or reports why the value cannot be canonical.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, CborError> {
         let mut out = Vec::new();
-        self.encode_into(&mut out)?;
+        self.encode_into(&mut out, 0)?;
         Ok(out)
     }
 
-    fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), CborError> {
+    fn encode_into(&self, out: &mut Vec<u8>, depth: usize) -> Result<(), CborError> {
+        if depth > MAX_DEPTH {
+            return Err(CborError::DepthLimit);
+        }
         match self {
             CborValue::Unsigned(value) => {
                 encode_head(out, 0, *value);
@@ -99,31 +101,70 @@ impl CborValue {
             CborValue::Array(values) => {
                 encode_head(out, 4, values.len() as u64);
                 for value in values {
-                    value.encode_into(out)?;
+                    value.encode_into(out, depth + 1)?;
                 }
                 Ok(())
             }
             CborValue::Map(entries) => {
-                let mut encoded: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(entries.len());
-                for (key, value) in entries {
-                    let mut key_bytes = Vec::new();
-                    key.encode_into(&mut key_bytes)?;
-                    let mut value_bytes = Vec::new();
-                    value.encode_into(&mut value_bytes)?;
-                    encoded.push((key_bytes, value_bytes));
+                encode_head(out, 5, entries.len() as u64);
+                if entries.is_empty() {
+                    return Ok(());
+                }
+                // Fast path: all-Text keys (the overwhelming majority in ArkForge).
+                // RFC 8949 §4.2.1 bytewise canonical order on CBOR text strings is
+                // strictly equivalent to sorting by (byte_len, bytes) because
+                // shorter preferred-encoded heads have strictly smaller first bytes.
+                if entries.iter().all(|(k, _)| matches!(k, CborValue::Text(_))) {
+                    let mut indices: Vec<usize> = (0..entries.len()).collect();
+                    indices.sort_by(|&a, &b| {
+                        let CborValue::Text(ka) = &entries[a].0 else {
+                            unreachable!()
+                        };
+                        let CborValue::Text(kb) = &entries[b].0 else {
+                            unreachable!()
+                        };
+                        ka.len()
+                            .cmp(&kb.len())
+                            .then_with(|| ka.as_bytes().cmp(kb.as_bytes()))
+                    });
+                    for pair in indices.windows(2) {
+                        let CborValue::Text(ka) = &entries[pair[0]].0 else {
+                            unreachable!()
+                        };
+                        let CborValue::Text(kb) = &entries[pair[1]].0 else {
+                            unreachable!()
+                        };
+                        if ka == kb {
+                            let mut dup = Vec::new();
+                            entries[pair[0]].0.encode_into(&mut dup, depth + 1)?;
+                            return Err(CborError::DuplicateMapKey(dup));
+                        }
+                    }
+                    for idx in indices {
+                        entries[idx].0.encode_into(out, depth + 1)?;
+                        entries[idx].1.encode_into(out, depth + 1)?;
+                    }
+                    return Ok(());
+                }
+                let mut key_buf = Vec::new();
+                let mut key_ranges: Vec<(usize, usize, usize)> = Vec::with_capacity(entries.len());
+                for (idx, (key, _)) in entries.iter().enumerate() {
+                    let start = key_buf.len();
+                    key.encode_into(&mut key_buf, depth + 1)?;
+                    key_ranges.push((start, key_buf.len(), idx));
                 }
                 // RFC 8949 §4.2.1: sort by the encoded key, bytewise lexicographic.
-                encoded.sort_by(|left, right| left.0.cmp(&right.0));
-                let mut seen: BTreeSet<&Vec<u8>> = BTreeSet::new();
-                for (key_bytes, _) in encoded.iter() {
-                    if !seen.insert(key_bytes) {
-                        return Err(CborError::DuplicateMapKey(key_bytes.clone()));
+                key_ranges.sort_by(|a, b| key_buf[a.0..a.1].cmp(&key_buf[b.0..b.1]));
+                for pair in key_ranges.windows(2) {
+                    let left = &key_buf[pair[0].0..pair[0].1];
+                    let right = &key_buf[pair[1].0..pair[1].1];
+                    if left == right {
+                        return Err(CborError::DuplicateMapKey(left.to_vec()));
                     }
                 }
-                encode_head(out, 5, encoded.len() as u64);
-                for (key_bytes, value_bytes) in encoded {
-                    out.extend_from_slice(&key_bytes);
-                    out.extend_from_slice(&value_bytes);
+                for (start, end, idx) in key_ranges {
+                    out.extend_from_slice(&key_buf[start..end]);
+                    entries[idx].1.encode_into(out, depth + 1)?;
                 }
                 Ok(())
             }
@@ -308,9 +349,13 @@ impl<'a> Cursor<'a> {
                 }
                 Ok(CborValue::Negative(value as i64))
             }
-            2 => Ok(CborValue::Bytes(self.take(argument as usize)?.to_vec())),
+            2 => {
+                let len = usize::try_from(argument).map_err(|_| CborError::Truncated)?;
+                Ok(CborValue::Bytes(self.take(len)?.to_vec()))
+            }
             3 => {
-                let raw = self.take(argument as usize)?;
+                let len = usize::try_from(argument).map_err(|_| CborError::Truncated)?;
+                let raw = self.take(len)?;
                 let text = std::str::from_utf8(raw).map_err(|_| CborError::InvalidUtf8)?;
                 Ok(CborValue::Text(text.to_string()))
             }
@@ -323,13 +368,13 @@ impl<'a> Cursor<'a> {
             }
             5 => {
                 let mut entries = Vec::new();
-                let mut previous_key: Option<Vec<u8>> = None;
+                let mut previous_key: Option<&'a [u8]> = None;
                 for _ in 0..argument {
                     let key_start = self.position;
                     let key = self.read_value(depth + 1)?;
-                    let key_bytes = self.input[key_start..self.position].to_vec();
-                    if let Some(previous) = previous_key.as_ref()
-                        && previous >= &key_bytes
+                    let key_bytes = &self.input[key_start..self.position];
+                    if let Some(previous) = previous_key
+                        && previous >= key_bytes
                     {
                         return Err(CborError::UnsortedMapKeys);
                     }
@@ -343,7 +388,7 @@ impl<'a> Cursor<'a> {
                 20 => Ok(CborValue::Bool(false)),
                 21 => Ok(CborValue::Bool(true)),
                 22 => Ok(CborValue::Null),
-                other => Err(CborError::UnsupportedSimpleValue(other as u8)),
+                other => Err(CborError::UnsupportedSimpleValue(other.min(255) as u8)),
             },
             other => Err(CborError::UnsupportedMajorType(other)),
         }
@@ -360,6 +405,203 @@ pub trait CanonicalCbor {
     fn to_canonical_bytes(&self) -> Result<Vec<u8>, CborError> {
         self.to_cbor().to_canonical_bytes()
     }
+}
+
+impl CanonicalCbor for CborValue {
+    fn to_cbor(&self) -> CborValue {
+        self.clone()
+    }
+}
+
+impl<T: CanonicalCbor + ?Sized> CanonicalCbor for &T {
+    fn to_cbor(&self) -> CborValue {
+        (**self).to_cbor()
+    }
+}
+
+impl CanonicalCbor for str {
+    fn to_cbor(&self) -> CborValue {
+        CborValue::Text(self.to_owned())
+    }
+}
+
+impl CanonicalCbor for String {
+    fn to_cbor(&self) -> CborValue {
+        CborValue::Text(self.clone())
+    }
+}
+
+impl CanonicalCbor for bool {
+    fn to_cbor(&self) -> CborValue {
+        CborValue::Bool(*self)
+    }
+}
+
+impl CanonicalCbor for u16 {
+    fn to_cbor(&self) -> CborValue {
+        CborValue::Unsigned(u64::from(*self))
+    }
+}
+
+impl CanonicalCbor for u32 {
+    fn to_cbor(&self) -> CborValue {
+        CborValue::Unsigned(u64::from(*self))
+    }
+}
+
+impl CanonicalCbor for u64 {
+    fn to_cbor(&self) -> CborValue {
+        CborValue::Unsigned(*self)
+    }
+}
+
+impl CanonicalCbor for i64 {
+    fn to_cbor(&self) -> CborValue {
+        CborValue::integer(*self)
+    }
+}
+
+impl<T: CanonicalCbor> CanonicalCbor for [T] {
+    fn to_cbor(&self) -> CborValue {
+        CborValue::Array(self.iter().map(CanonicalCbor::to_cbor).collect())
+    }
+}
+
+impl<T: CanonicalCbor> CanonicalCbor for Vec<T> {
+    fn to_cbor(&self) -> CborValue {
+        self.as_slice().to_cbor()
+    }
+}
+
+impl<T: CanonicalCbor> CanonicalCbor for Option<T> {
+    fn to_cbor(&self) -> CborValue {
+        match self {
+            Some(value) => value.to_cbor(),
+            None => CborValue::Null,
+        }
+    }
+}
+
+/// Borrowed view over a decoded CBOR map for concise, zero-copy field extraction.
+#[derive(Debug, Clone, Copy)]
+pub struct CborMap<'a>(&'a [(CborValue, CborValue)]);
+
+impl<'a> CborMap<'a> {
+    pub fn from_value(value: &'a CborValue) -> Option<Self> {
+        match value {
+            CborValue::Map(entries) => Some(Self(entries)),
+            _ => None,
+        }
+    }
+
+    pub fn len(self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn entries(self) -> &'a [(CborValue, CborValue)] {
+        self.0
+    }
+
+    pub fn get(self, key: &str) -> Option<&'a CborValue> {
+        self.0.iter().find_map(|(k, v)| match k {
+            CborValue::Text(name) if name == key => Some(v),
+            _ => None,
+        })
+    }
+
+    pub fn text(self, key: &str) -> Option<&'a str> {
+        match self.get(key)? {
+            CborValue::Text(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn u64(self, key: &str) -> Option<u64> {
+        match self.get(key)? {
+            CborValue::Unsigned(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    pub fn bool(self, key: &str) -> Option<bool> {
+        match self.get(key)? {
+            CborValue::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn bytes(self, key: &str) -> Option<&'a [u8]> {
+        match self.get(key)? {
+            CborValue::Bytes(b) => Some(b.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn array(self, key: &str) -> Option<&'a [CborValue]> {
+        match self.get(key)? {
+            CborValue::Array(a) => Some(a.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn map(self, key: &str) -> Option<CborMap<'a>> {
+        Self::from_value(self.get(key)?)
+    }
+
+    pub fn digest(self, key: &str) -> Option<crate::Sha256Digest> {
+        let raw: [u8; 32] = self.bytes(key)?.try_into().ok()?;
+        Some(crate::Sha256Digest::from_bytes(raw))
+    }
+}
+
+/// Builds a `CborValue::Map` with string keys.
+#[macro_export]
+macro_rules! cbor_map {
+    ($($key:expr => $val:expr),* $(,)?) => {
+        $crate::CborValue::Map(::std::vec![
+            $(($crate::CborValue::text($key), $crate::CanonicalCbor::to_cbor(&$val))),*
+        ])
+    };
+}
+
+/// Implements `as_str`, `parse`, `Display`, and (with `cbor`) `CanonicalCbor`
+/// for a unit enum whose canonical wire form is a fixed string table.
+#[macro_export]
+macro_rules! string_enum {
+    ($ty:ty { $($variant:ident => $str:literal),+ $(,)? }) => {
+        impl $ty {
+            pub const fn as_str(&self) -> &'static str {
+                match self {
+                    $(Self::$variant => $str,)+
+                }
+            }
+
+            pub fn parse(value: &str) -> ::core::option::Option<Self> {
+                match value {
+                    $($str => ::core::option::Option::Some(Self::$variant),)+
+                    _ => ::core::option::Option::None,
+                }
+            }
+        }
+
+        impl ::core::fmt::Display for $ty {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+    };
+    (cbor $ty:ty { $($variant:ident => $str:literal),+ $(,)? }) => {
+        $crate::string_enum!($ty { $($variant => $str),+ });
+        impl $crate::CanonicalCbor for $ty {
+            fn to_cbor(&self) -> $crate::CborValue {
+                $crate::CborValue::text(self.as_str())
+            }
+        }
+    };
 }
 
 #[cfg(test)]

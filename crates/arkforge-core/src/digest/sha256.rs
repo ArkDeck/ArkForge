@@ -7,7 +7,7 @@
 
 use core::fmt;
 
-const K: [u32; 64] = [
+pub(super) const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
     0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
@@ -41,13 +41,20 @@ impl Sha256Digest {
         &self.0
     }
 
-    pub fn to_hex(&self) -> String {
-        let mut out = String::with_capacity(64);
-        for byte in self.0.iter() {
-            out.push(hex_nibble(byte >> 4));
-            out.push(hex_nibble(byte & 0x0f));
+    pub fn to_hex_bytes(&self) -> [u8; 64] {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = [0u8; 64];
+        for (index, &byte) in self.0.iter().enumerate() {
+            out[index * 2] = HEX[(byte >> 4) as usize];
+            out[index * 2 + 1] = HEX[(byte & 0x0f) as usize];
         }
         out
+    }
+
+    pub fn to_hex(&self) -> String {
+        let buf = self.to_hex_bytes();
+        // SAFETY-free: every byte in `buf` is an ASCII hex digit from `HEX`.
+        String::from_utf8(buf.to_vec()).expect("ascii hex")
     }
 
     /// Parses a 64-character lowercase hex digest.
@@ -60,12 +67,10 @@ impl Sha256Digest {
             return Err(DigestParseError::Length(bytes.len()));
         }
         let mut out = [0u8; 32];
-        let mut index = 0usize;
-        while index < 32 {
-            let high = hex_value(bytes[index * 2])?;
-            let low = hex_value(bytes[index * 2 + 1])?;
-            out[index] = (high << 4) | low;
-            index += 1;
+        for (slot, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+            let high = hex_value(pair[0])?;
+            let low = hex_value(pair[1])?;
+            *slot = (high << 4) | low;
         }
         Ok(Sha256Digest(out))
     }
@@ -73,13 +78,18 @@ impl Sha256Digest {
 
 impl fmt::Display for Sha256Digest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_hex())
+        let buf = self.to_hex_bytes();
+        let text = core::str::from_utf8(&buf).expect("ascii hex");
+        f.write_str(text)
     }
 }
 
 impl fmt::Debug for Sha256Digest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "sha256:{}", self.to_hex())
+        let buf = self.to_hex_bytes();
+        let text = core::str::from_utf8(&buf).expect("ascii hex");
+        f.write_str("sha256:")?;
+        f.write_str(text)
     }
 }
 
@@ -104,18 +114,28 @@ impl fmt::Display for DigestParseError {
 
 impl std::error::Error for DigestParseError {}
 
-fn hex_nibble(value: u8) -> char {
-    match value {
-        0..=9 => (b'0' + value) as char,
-        _ => (b'a' + value - 10) as char,
+const HEX_DECODE: [u8; 256] = {
+    let mut table = [0xffu8; 256];
+    let mut i = 0usize;
+    while i < 10 {
+        table[(b'0' as usize) + i] = i as u8;
+        i += 1;
     }
-}
+    let mut j = 0usize;
+    while j < 6 {
+        table[(b'a' as usize) + j] = (10 + j) as u8;
+        j += 1;
+    }
+    table
+};
 
+#[inline(always)]
 fn hex_value(byte: u8) -> Result<u8, DigestParseError> {
-    match byte {
-        b'0'..=b'9' => Ok(byte - b'0'),
-        b'a'..=b'f' => Ok(byte - b'a' + 10),
-        _ => Err(DigestParseError::Character(byte as char)),
+    let value = HEX_DECODE[byte as usize];
+    if value == 0xff {
+        Err(DigestParseError::Character(byte as char))
+    } else {
+        Ok(value)
     }
 }
 
@@ -157,21 +177,18 @@ impl Sha256 {
             data = &data[take..];
             if self.buffered == 64 {
                 let block = self.buffer;
-                self.compress(&block);
+                self.compress_blocks(core::slice::from_ref(&block));
                 self.buffered = 0;
             }
         }
 
-        while data.len() >= 64 {
-            let mut block = [0u8; 64];
-            block.copy_from_slice(&data[..64]);
-            self.compress(&block);
-            data = &data[64..];
+        let (blocks, remainder) = data.as_chunks::<64>();
+        if !blocks.is_empty() {
+            self.compress_blocks(blocks);
         }
-
-        if !data.is_empty() {
-            self.buffer[..data.len()].copy_from_slice(data);
-            self.buffered = data.len();
+        if !remainder.is_empty() {
+            self.buffer[..remainder.len()].copy_from_slice(remainder);
+            self.buffered = remainder.len();
         }
     }
 
@@ -198,7 +215,7 @@ impl Sha256 {
             consumed += take;
             if self.buffered == 64 {
                 let block = self.buffer;
-                self.compress(&block);
+                self.compress_blocks(core::slice::from_ref(&block));
                 self.buffered = 0;
             }
         }
@@ -210,58 +227,59 @@ impl Sha256 {
         Sha256Digest(out)
     }
 
-    fn compress(&mut self, block: &[u8; 64]) {
-        let mut w = [0u32; 64];
-        for index in 0..16 {
-            w[index] = u32::from_be_bytes([
-                block[index * 4],
-                block[index * 4 + 1],
-                block[index * 4 + 2],
-                block[index * 4 + 3],
-            ]);
+    fn compress_blocks(&mut self, blocks: &[[u8; 64]]) {
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        if super::sha256_aarch64::try_compress_blocks(&mut self.state, blocks) {
+            return;
         }
-        for index in 16..64 {
-            let s0 = w[index - 15].rotate_right(7)
-                ^ w[index - 15].rotate_right(18)
-                ^ (w[index - 15] >> 3);
-            let s1 = w[index - 2].rotate_right(17)
-                ^ w[index - 2].rotate_right(19)
-                ^ (w[index - 2] >> 10);
-            w[index] = w[index - 16]
+        for block in blocks {
+            self.compress_scalar(block);
+        }
+    }
+
+    fn compress_scalar(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for (slot, word) in w[..16].iter_mut().zip(block.as_chunks::<4>().0) {
+            *slot = u32::from_be_bytes(*word);
+        }
+        for i in 16..64 {
+            let w15 = w[i - 15];
+            let w2 = w[i - 2];
+            let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
+            let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
+            w[i] = w[i - 16]
                 .wrapping_add(s0)
-                .wrapping_add(w[index - 7])
+                .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
 
-        let mut a = self.state[0];
-        let mut b = self.state[1];
-        let mut c = self.state[2];
-        let mut d = self.state[3];
-        let mut e = self.state[4];
-        let mut f = self.state[5];
-        let mut g = self.state[6];
-        let mut h = self.state[7];
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
 
-        for index in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[index])
-                .wrapping_add(w[index]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
+        macro_rules! round {
+            ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $k:expr, $w:expr) => {{
+                let s1 = $e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25);
+                let ch = ($e & $f) ^ ((!$e) & $g);
+                let t1 = $h
+                    .wrapping_add(s1)
+                    .wrapping_add(ch)
+                    .wrapping_add($k)
+                    .wrapping_add($w);
+                let s0 = $a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22);
+                let maj = ($a & $b) ^ ($a & $c) ^ ($b & $c);
+                $d = $d.wrapping_add(t1);
+                $h = t1.wrapping_add(s0.wrapping_add(maj));
+            }};
+        }
 
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
+        for (k, wc) in K.as_chunks::<8>().0.iter().zip(w.as_chunks::<8>().0) {
+            round!(a, b, c, d, e, f, g, h, k[0], wc[0]);
+            round!(h, a, b, c, d, e, f, g, k[1], wc[1]);
+            round!(g, h, a, b, c, d, e, f, k[2], wc[2]);
+            round!(f, g, h, a, b, c, d, e, k[3], wc[3]);
+            round!(e, f, g, h, a, b, c, d, k[4], wc[4]);
+            round!(d, e, f, g, h, a, b, c, k[5], wc[5]);
+            round!(c, d, e, f, g, h, a, b, k[6], wc[6]);
+            round!(b, c, d, e, f, g, h, a, k[7], wc[7]);
         }
 
         self.state[0] = self.state[0].wrapping_add(a);
@@ -273,6 +291,34 @@ impl Sha256 {
         self.state[6] = self.state[6].wrapping_add(g);
         self.state[7] = self.state[7].wrapping_add(h);
     }
+}
+
+/// Pure-safe scalar SHA-256 reference implementation (independent of hardware acceleration).
+pub fn sha256_scalar(data: &[u8]) -> Sha256Digest {
+    let length_bits = (data.len() as u64).wrapping_mul(8);
+    let (blocks, remainder) = data.as_chunks::<64>();
+    let mut h = Sha256 {
+        state: IV,
+        buffer: [0u8; 64],
+        buffered: 0,
+        length_bits,
+    };
+    for block in blocks {
+        h.compress_scalar(block);
+    }
+    let mut tail = [0u8; 128];
+    tail[..remainder.len()].copy_from_slice(remainder);
+    tail[remainder.len()] = 0x80;
+    let total = if remainder.len() < 56 { 64 } else { 128 };
+    tail[total - 8..total].copy_from_slice(&length_bits.to_be_bytes());
+    for block in tail[..total].as_chunks::<64>().0 {
+        h.compress_scalar(block);
+    }
+    let mut out = [0u8; 32];
+    for (index, word) in h.state.iter().enumerate() {
+        out[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    Sha256Digest(out)
 }
 
 /// One-shot SHA-256.

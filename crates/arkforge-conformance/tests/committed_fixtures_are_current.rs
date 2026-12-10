@@ -2,9 +2,16 @@
 //! reference implementation generates today. Any drift is a spec change that
 //! has to be reviewed, not a test to be updated in passing.
 
+use std::sync::OnceLock;
+
+fn first_generated() -> &'static arkforge_conformance::Tree {
+    static TREE: OnceLock<arkforge_conformance::Tree> = OnceLock::new();
+    TREE.get_or_init(arkforge_conformance::generate)
+}
+
 #[test]
 fn committed_fixtures_match_the_reference_implementation() {
-    let tree = arkforge_conformance::generate();
+    let tree = first_generated();
     let root = arkforge_conformance::committed_root();
     let problems = tree.diff_against(&root);
     assert!(
@@ -18,7 +25,7 @@ fn committed_fixtures_match_the_reference_implementation() {
 
 #[test]
 fn generation_is_deterministic() {
-    let first = arkforge_conformance::generate();
+    let first = first_generated();
     let second = arkforge_conformance::generate();
     assert_eq!(first.files(), second.files());
 }

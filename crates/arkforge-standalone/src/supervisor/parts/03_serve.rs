@@ -196,7 +196,7 @@ pub(super) fn serve(
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(25));
+                std::thread::sleep(Duration::from_millis(5));
             }
             Err(error) => return Err(internal("accept a supervisor client", error)),
         }
@@ -284,32 +284,17 @@ pub(super) fn decode_single_string(
     ))
 }
 
+arkforge_ipc::proto_codec!(ReconcileStatus {
+    1: job_id => string,
+    2: verdict => string,
+    3: detail => string,
+    4: completeness => string,
+    5: possible_effects => vec_string,
+    6: original_state => string,
+});
+
 pub(super) fn decode_reconcile(input: &[u8]) -> Result<ReconcileStatus, StandaloneError> {
-    let mut status = ReconcileStatus {
-        job_id: String::new(),
-        verdict: String::new(),
-        detail: String::new(),
-        completeness: String::new(),
-        possible_effects: Vec::new(),
-        original_state: String::new(),
-    };
-    let mut reader = wire::Reader::new(input);
-    while let Some((field, value)) = reader
-        .next_field()
-        .map_err(|error| internal("decode reconciliation", error))?
-    {
-        match field {
-            1 => status.job_id = value.as_str(1).map_err(status_decode)?.to_string(),
-            2 => status.verdict = value.as_str(2).map_err(status_decode)?.to_string(),
-            3 => status.detail = value.as_str(3).map_err(status_decode)?.to_string(),
-            4 => status.completeness = value.as_str(4).map_err(status_decode)?.to_string(),
-            5 => status
-                .possible_effects
-                .push(value.as_str(5).map_err(status_decode)?.to_string()),
-            6 => status.original_state = value.as_str(6).map_err(status_decode)?.to_string(),
-            _ => {}
-        }
-    }
+    let status = ReconcileStatus::decode(input).map_err(status_decode)?;
     if status.job_id.is_empty() || status.verdict.is_empty() {
         return Err(StandaloneError::new(
             "SUPERVISOR_RESPONSE_INVALID",

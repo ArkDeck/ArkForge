@@ -6,7 +6,7 @@
 //! a peer cannot make the daemon reserve memory by claiming a large frame.
 
 use crate::wire::{self, WireError};
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 
 /// Reads one length-prefixed frame.
 ///
@@ -41,13 +41,41 @@ pub fn read_frame<R: Read>(source: &mut R) -> Result<Option<Vec<u8>>, FrameError
     Ok(Some(body))
 }
 
-/// Writes one length-prefixed frame.
+/// Writes one length-prefixed frame in a single coalesced write/writev syscall.
 pub fn write_frame<W: Write>(sink: &mut W, body: &[u8]) -> Result<(), FrameError> {
     if body.len() > wire::MAX_FRAME_BYTES {
         return Err(FrameError::Wire(WireError::FrameTooLarge(body.len())));
     }
-    sink.write_all(&(body.len() as u32).to_be_bytes())?;
-    sink.write_all(body)?;
+    let header = (body.len() as u32).to_be_bytes();
+    if body.len() <= 4096 {
+        let mut stack = [0u8; 4100];
+        stack[..4].copy_from_slice(&header);
+        stack[4..4 + body.len()].copy_from_slice(body);
+        sink.write_all(&stack[..4 + body.len()])?;
+    } else {
+        let mut head_rem: &[u8] = &header;
+        let mut body_rem: &[u8] = body;
+        while !head_rem.is_empty() || !body_rem.is_empty() {
+            let written = if !head_rem.is_empty() {
+                sink.write_vectored(&[IoSlice::new(head_rem), IoSlice::new(body_rem)])?
+            } else {
+                sink.write(body_rem)?
+            };
+            if written == 0 {
+                return Err(FrameError::Io(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write frame",
+                )));
+            }
+            if written <= head_rem.len() {
+                head_rem = &head_rem[written..];
+            } else {
+                let body_adv = written - head_rem.len();
+                head_rem = &[];
+                body_rem = &body_rem[body_adv..];
+            }
+        }
+    }
     sink.flush()?;
     Ok(())
 }

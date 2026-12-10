@@ -45,15 +45,11 @@ impl ByteRange {
 
 impl CanonicalCbor for ByteRange {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("start", CborValue::Unsigned(self.start)),
-            ("length", CborValue::Unsigned(self.length)),
-        ])
+        crate::cbor_map! { "start" => self.start, "length" => self.length }
     }
 }
 
-/// A boot-metadata field a provider may set. Closed on purpose: a free-text
-/// field name would let a provider describe an effect ArkDeck cannot classify.
+/// A boot-metadata field a provider may set. Closed on purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BootMetadataField {
     ActiveSlot,
@@ -62,16 +58,12 @@ pub enum BootMetadataField {
     LockState,
 }
 
-impl BootMetadataField {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            BootMetadataField::ActiveSlot => "activeSlot",
-            BootMetadataField::BootCount => "bootCount",
-            BootMetadataField::UpdaterCommand => "updaterCommand",
-            BootMetadataField::LockState => "lockState",
-        }
-    }
-}
+crate::string_enum!(cbor BootMetadataField {
+    ActiveSlot => "activeSlot",
+    BootCount => "bootCount",
+    UpdaterCommand => "updaterCommand",
+    LockState => "lockState",
+});
 
 /// A typed value for a boot-metadata assertion. No floats (architecture.md 15.4).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,13 +76,9 @@ pub enum TypedValue {
 impl CanonicalCbor for TypedValue {
     fn to_cbor(&self) -> CborValue {
         match self {
-            TypedValue::Text(value) => {
-                CborValue::map(vec![("text", CborValue::text(value.clone()))])
-            }
-            TypedValue::Integer(value) => {
-                CborValue::map(vec![("integer", CborValue::integer(*value))])
-            }
-            TypedValue::Bool(value) => CborValue::map(vec![("bool", CborValue::Bool(*value))]),
+            TypedValue::Text(v) => crate::cbor_map! { "text" => v },
+            TypedValue::Integer(v) => crate::cbor_map! { "integer" => v },
+            TypedValue::Bool(v) => crate::cbor_map! { "bool" => v },
         }
     }
 }
@@ -165,10 +153,7 @@ pub struct MemoryRegion {
 
 impl CanonicalCbor for MemoryRegion {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("baseAddress", CborValue::Unsigned(self.base_address)),
-            ("length", CborValue::Unsigned(self.length)),
-        ])
+        crate::cbor_map! { "baseAddress" => self.base_address, "length" => self.length }
     }
 }
 
@@ -220,43 +205,32 @@ impl PersistentEffect {
 impl CanonicalCbor for PersistentEffect {
     fn to_cbor(&self) -> CborValue {
         match self {
-            PersistentEffect::ErasePartition { partition, range } => CborValue::map(vec![
-                ("kind", CborValue::text("erasePartition")),
-                ("partition", partition.to_cbor()),
-                ("range", range.to_cbor()),
-            ]),
+            PersistentEffect::ErasePartition { partition, range } => {
+                crate::cbor_map! { "kind" => "erasePartition", "partition" => partition, "range" => range }
+            }
             PersistentEffect::WritePartition {
                 partition,
                 range,
                 content,
-            } => CborValue::map(vec![
-                ("kind", CborValue::text("writePartition")),
-                ("partition", partition.to_cbor()),
-                ("range", range.to_cbor()),
-                ("content", content.to_cbor()),
-            ]),
+            } => {
+                crate::cbor_map! { "kind" => "writePartition", "partition" => partition, "range" => range, "content" => content }
+            }
             PersistentEffect::WriteRawRegion {
                 region,
                 range,
                 content,
-            } => CborValue::map(vec![
-                ("kind", CborValue::text("writeRawRegion")),
-                ("region", region.to_cbor()),
-                ("range", range.to_cbor()),
-                ("content", content.to_cbor()),
-            ]),
-            PersistentEffect::ReplacePartitionTable { layout_digest } => CborValue::map(vec![
-                ("kind", CborValue::text("replacePartitionTable")),
-                ("layoutDigest", layout_digest.to_cbor()),
-            ]),
+            } => {
+                crate::cbor_map! { "kind" => "writeRawRegion", "region" => region, "range" => range, "content" => content }
+            }
+            PersistentEffect::ReplacePartitionTable { layout_digest } => {
+                crate::cbor_map! { "kind" => "replacePartitionTable", "layoutDigest" => layout_digest }
+            }
             PersistentEffect::ChangeBootMetadata {
                 field,
                 expected_value,
-            } => CborValue::map(vec![
-                ("kind", CborValue::text("changeBootMetadata")),
-                ("field", CborValue::text(field.as_str())),
-                ("expectedValue", expected_value.to_cbor()),
-            ]),
+            } => {
+                crate::cbor_map! { "kind" => "changeBootMetadata", "field" => field, "expectedValue" => expected_value }
+            }
         }
     }
 }
@@ -284,38 +258,27 @@ pub enum TransientEffect {
 impl CanonicalCbor for TransientEffect {
     fn to_cbor(&self) -> CborValue {
         match self {
-            TransientEffect::EnterMode { from, to } => CborValue::map(vec![
-                ("kind", CborValue::text("enterMode")),
-                ("from", from.to_cbor()),
-                ("to", to.to_cbor()),
-            ]),
+            TransientEffect::EnterMode { from, to } => {
+                crate::cbor_map! { "kind" => "enterMode", "from" => from, "to" => to }
+            }
             TransientEffect::LoadEphemeralAgent {
                 stage,
                 memory_region,
                 content,
-            } => CborValue::map(vec![
-                ("kind", CborValue::text("loadEphemeralAgent")),
-                ("stage", stage.to_cbor()),
-                ("memoryRegion", memory_region.to_cbor()),
-                ("content", content.to_cbor()),
-            ]),
-            TransientEffect::UsbDetachReattach { expectation_digest } => CborValue::map(vec![
-                ("kind", CborValue::text("usbDetachReattach")),
-                ("expectationDigest", expectation_digest.to_cbor()),
-            ]),
-            TransientEffect::Reboot { target_mode } => CborValue::map(vec![
-                ("kind", CborValue::text("reboot")),
-                ("targetMode", target_mode.to_cbor()),
-            ]),
+            } => {
+                crate::cbor_map! { "kind" => "loadEphemeralAgent", "stage" => stage, "memoryRegion" => memory_region, "content" => content }
+            }
+            TransientEffect::UsbDetachReattach { expectation_digest } => {
+                crate::cbor_map! { "kind" => "usbDetachReattach", "expectationDigest" => expectation_digest }
+            }
+            TransientEffect::Reboot { target_mode } => {
+                crate::cbor_map! { "kind" => "reboot", "targetMode" => target_mode }
+            }
         }
     }
 }
 
 /// What happens to one class of on-device data.
-///
-/// `Unknown` exists so a provider can *say* it does not know, which is what
-/// makes the plan non-executable. Removing it would turn a missing fact into a
-/// silent "preserved".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DataImpactState {
     Preserved,
@@ -323,15 +286,11 @@ pub enum DataImpactState {
     Unknown,
 }
 
-impl DataImpactState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            DataImpactState::Preserved => "preserved",
-            DataImpactState::Overwritten => "overwritten",
-            DataImpactState::Unknown => "unknown",
-        }
-    }
-}
+crate::string_enum!(cbor DataImpactState {
+    Preserved => "preserved",
+    Overwritten => "overwritten",
+    Unknown => "unknown",
+});
 
 /// The data-impact axes architecture.md 5.5 requires a plan to settle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -352,39 +311,27 @@ impl DataImpact {
         }
     }
 
-    /// The axes that are still `Unknown`, named for the blocker message.
     pub fn unknown_axes(&self) -> Vec<&'static str> {
-        let mut axes = Vec::new();
-        if self.userdata == DataImpactState::Unknown {
-            axes.push("userdata");
-        }
-        if self.calibration == DataImpactState::Unknown {
-            axes.push("calibration");
-        }
-        if self.non_volatile_config == DataImpactState::Unknown {
-            axes.push("nonVolatileConfig");
-        }
-        if self.secure_storage == DataImpactState::Unknown {
-            axes.push("secureStorage");
-        }
-        axes
+        [
+            ("userdata", self.userdata),
+            ("calibration", self.calibration),
+            ("nonVolatileConfig", self.non_volatile_config),
+            ("secureStorage", self.secure_storage),
+        ]
+        .into_iter()
+        .filter_map(|(name, state)| (state == DataImpactState::Unknown).then_some(name))
+        .collect()
     }
 }
 
 impl CanonicalCbor for DataImpact {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("userdata", CborValue::text(self.userdata.as_str())),
-            ("calibration", CborValue::text(self.calibration.as_str())),
-            (
-                "nonVolatileConfig",
-                CborValue::text(self.non_volatile_config.as_str()),
-            ),
-            (
-                "secureStorage",
-                CborValue::text(self.secure_storage.as_str()),
-            ),
-        ])
+        crate::cbor_map! {
+            "userdata" => self.userdata,
+            "calibration" => self.calibration,
+            "nonVolatileConfig" => self.non_volatile_config,
+            "secureStorage" => self.secure_storage,
+        }
     }
 }
 
@@ -428,23 +375,96 @@ impl EffectSet {
                 unknown.iter().map(|axis| axis.to_string()).collect(),
             ));
         }
+        for effect in &self.persistent {
+            if let Some(range) = effect.range() {
+                ByteRange::new(range.start, range.length)?;
+            }
+        }
+        for effect in &self.transient {
+            if let TransientEffect::LoadEphemeralAgent { memory_region, .. } = effect {
+                ByteRange::new(memory_region.base_address, memory_region.length)?;
+            }
+        }
         for (left_index, left) in self.persistent.iter().enumerate() {
             for right in self.persistent.iter().skip(left_index + 1) {
-                if let (Some(left_partition), Some(right_partition)) =
-                    (left.partition(), right.partition())
-                {
-                    if left_partition != right_partition {
-                        continue;
-                    }
-                    if let (Some(left_range), Some(right_range)) = (left.range(), right.range())
-                        && left_range.overlaps(right_range)
-                    {
+                match (left, right) {
+                    (
+                        PersistentEffect::WritePartition {
+                            partition: lp,
+                            range: lr,
+                            ..
+                        }
+                        | PersistentEffect::ErasePartition {
+                            partition: lp,
+                            range: lr,
+                        },
+                        PersistentEffect::WritePartition {
+                            partition: rp,
+                            range: rr,
+                            ..
+                        }
+                        | PersistentEffect::ErasePartition {
+                            partition: rp,
+                            range: rr,
+                        },
+                    ) if lp == rp && lr.overlaps(rr) => {
                         return Err(EffectError::OverlappingEffects {
-                            partition: left_partition.to_string(),
-                            first: *left_range,
-                            second: *right_range,
+                            partition: lp.to_string(),
+                            first: *lr,
+                            second: *rr,
                         });
                     }
+                    (
+                        PersistentEffect::WriteRawRegion {
+                            region: lr_id,
+                            range: lr,
+                            ..
+                        },
+                        PersistentEffect::WriteRawRegion {
+                            region: rr_id,
+                            range: rr,
+                            ..
+                        },
+                    ) if lr_id == rr_id && lr.overlaps(rr) => {
+                        return Err(EffectError::OverlappingEffects {
+                            partition: lr_id.to_string(),
+                            first: *lr,
+                            second: *rr,
+                        });
+                    }
+                    (
+                        PersistentEffect::ReplacePartitionTable { .. },
+                        PersistentEffect::ReplacePartitionTable { .. },
+                    ) => {
+                        return Err(EffectError::OverlappingEffects {
+                            partition: "partitionTable".into(),
+                            first: ByteRange {
+                                start: 0,
+                                length: 1,
+                            },
+                            second: ByteRange {
+                                start: 0,
+                                length: 1,
+                            },
+                        });
+                    }
+                    (
+                        PersistentEffect::ChangeBootMetadata { field: lf, .. },
+                        PersistentEffect::ChangeBootMetadata { field: rf, .. },
+                    ) if lf == rf => {
+                        return Err(EffectError::OverlappingEffects {
+                            partition: lf.as_str().into(),
+                            first: ByteRange {
+                                start: 0,
+                                length: 1,
+                            },
+                            second: ByteRange {
+                                start: 0,
+                                length: 1,
+                            },
+                        });
+                    }
+                    _ => {}
                 }
             }
         }
@@ -454,17 +474,11 @@ impl EffectSet {
 
 impl CanonicalCbor for EffectSet {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            (
-                "persistent",
-                CborValue::array(self.persistent.iter().map(|e| e.to_cbor()).collect()),
-            ),
-            (
-                "transient",
-                CborValue::array(self.transient.iter().map(|e| e.to_cbor()).collect()),
-            ),
-            ("dataImpact", self.data_impact.to_cbor()),
-        ])
+        crate::cbor_map! {
+            "persistent" => self.persistent,
+            "transient" => self.transient,
+            "dataImpact" => self.data_impact,
+        }
     }
 }
 

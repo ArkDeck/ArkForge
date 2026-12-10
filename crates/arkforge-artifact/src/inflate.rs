@@ -9,15 +9,17 @@
 //! not a fact a plan may rest on.
 
 use std::io::{self, Read};
+use std::sync::OnceLock;
 
 /// The DEFLATE back-reference window.
 const WINDOW: usize = 32 * 1024;
 /// Compact the output buffer once this much history has been consumed.
-const COMPACT_THRESHOLD: usize = WINDOW * 4;
+const COMPACT_THRESHOLD: usize = 1 << 20;
 const MAX_BITS: usize = 15;
 /// Width of the primary decode table. Codes at or below this length decode in
 /// one lookup; longer codes fall back to the canonical bit-at-a-time walk.
-const FAST_BITS: usize = 9;
+const FAST_BITS: usize = 10;
+const FAST_MASK: u64 = (1u64 << FAST_BITS) - 1;
 
 const LENGTH_BASE: [u16; 29] = [
     3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
@@ -50,7 +52,7 @@ struct Huffman {
     first_code: [u32; MAX_BITS + 2],
     first_index: [u32; MAX_BITS + 2],
     /// `(symbol << 4) | length`, or `u16::MAX` for "not a complete code".
-    fast: Vec<u16>,
+    fast: [u16; 1 << FAST_BITS],
 }
 
 impl Huffman {
@@ -99,7 +101,7 @@ impl Huffman {
             index += counts[length] as u32;
         }
 
-        let mut fast = vec![u16::MAX; 1 << FAST_BITS];
+        let mut fast = [u16::MAX; 1 << FAST_BITS];
         let mut symbol_index = 0usize;
         let mut canonical = 0u32;
         for (length, &count) in counts.iter().enumerate().take(MAX_BITS + 1).skip(1) {
@@ -110,9 +112,10 @@ impl Huffman {
                     // of the bits above it.
                     let reversed = reverse_bits(canonical, length);
                     let step = 1usize << length;
+                    let entry = (symbols[symbol_index] << 4) | length as u16;
                     let mut slot = reversed as usize;
                     while slot < (1 << FAST_BITS) {
-                        fast[slot] = ((symbols[symbol_index] as u16) << 4) | length as u16;
+                        fast[slot] = entry;
                         slot += step;
                     }
                 }
@@ -132,12 +135,29 @@ impl Huffman {
     }
 }
 
+#[inline(always)]
 fn reverse_bits(value: u32, bits: usize) -> u32 {
-    let mut out = 0u32;
-    for index in 0..bits {
-        out |= ((value >> index) & 1) << (bits - 1 - index);
-    }
-    out
+    value.reverse_bits() >> (32 - bits)
+}
+
+fn fixed_huffman_tables() -> &'static (Huffman, Huffman) {
+    static FIXED: OnceLock<(Huffman, Huffman)> = OnceLock::new();
+    FIXED.get_or_init(|| {
+        let mut literal_lengths = [0u8; 288];
+        for (symbol, slot) in literal_lengths.iter_mut().enumerate() {
+            *slot = match symbol {
+                0..=143 => 8,
+                144..=255 => 9,
+                256..=279 => 7,
+                _ => 8,
+            };
+        }
+        let distance_lengths = [5u8; 30];
+        (
+            Huffman::new(&literal_lengths).expect("fixed literal table"),
+            Huffman::new(&distance_lengths).expect("fixed distance table"),
+        )
+    })
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -160,7 +180,7 @@ impl<R: Read> BitReader<R> {
     fn new(source: R) -> Self {
         BitReader {
             source,
-            buffer: vec![0u8; 64 * 1024],
+            buffer: Vec::new(),
             position: 0,
             filled: 0,
             bit_buffer: 0,
@@ -169,24 +189,59 @@ impl<R: Read> BitReader<R> {
         }
     }
 
+    fn refill_buffer(&mut self) -> io::Result<bool> {
+        if self.source_exhausted {
+            return Ok(false);
+        }
+        if self.buffer.is_empty() {
+            self.buffer = vec![0u8; 8 * 1024];
+        } else if self.buffer.len() < 64 * 1024 {
+            self.buffer.resize(64 * 1024, 0);
+        }
+        self.filled = self.source.read(&mut self.buffer)?;
+        self.position = 0;
+        if self.filled == 0 {
+            self.source_exhausted = true;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     fn next_byte(&mut self) -> io::Result<Option<u8>> {
-        if self.position == self.filled {
-            if self.source_exhausted {
-                return Ok(None);
-            }
-            self.filled = self.source.read(&mut self.buffer)?;
-            self.position = 0;
-            if self.filled == 0 {
-                self.source_exhausted = true;
-                return Ok(None);
-            }
+        if self.position == self.filled && !self.refill_buffer()? {
+            return Ok(None);
         }
         let byte = self.buffer[self.position];
         self.position += 1;
         Ok(Some(byte))
     }
 
+    #[inline(always)]
+    fn refill_fast(&mut self) {
+        if self.bit_count <= 56 && self.filled - self.position >= 8 {
+            let bytes_added = ((64 - self.bit_count) >> 3) as usize;
+            let word = u64::from_le_bytes(
+                self.buffer[self.position..self.position + 8]
+                    .try_into()
+                    .expect("8 bytes available"),
+            );
+            let mask = if bytes_added == 8 {
+                u64::MAX
+            } else {
+                (1u64 << (bytes_added * 8)) - 1
+            };
+            self.bit_buffer |= (word & mask) << self.bit_count;
+            self.position += bytes_added;
+            self.bit_count += (bytes_added as u32) * 8;
+        }
+    }
+
+    #[inline(always)]
     fn need(&mut self, bits: u32) -> io::Result<()> {
+        if self.bit_count >= bits {
+            return Ok(());
+        }
+        self.refill_fast();
         while self.bit_count < bits {
             match self.next_byte()? {
                 Some(byte) => {
@@ -199,6 +254,7 @@ impl<R: Read> BitReader<R> {
         Ok(())
     }
 
+    #[inline(always)]
     fn take(&mut self, bits: u32) -> io::Result<u32> {
         if bits == 0 {
             return Ok(0);
@@ -212,19 +268,24 @@ impl<R: Read> BitReader<R> {
 
     /// Peeks up to `bits` bits without consuming, tolerating end of input so
     /// the final symbols of a stream can still be decoded.
-    fn peek(&mut self, bits: u32) -> io::Result<u32> {
-        while self.bit_count < bits {
-            match self.next_byte()? {
-                Some(byte) => {
-                    self.bit_buffer |= (byte as u64) << self.bit_count;
-                    self.bit_count += 8;
+    #[inline(always)]
+    fn peek_fast(&mut self) -> io::Result<u32> {
+        if self.bit_count < FAST_BITS as u32 {
+            self.refill_fast();
+            while self.bit_count < FAST_BITS as u32 {
+                match self.next_byte()? {
+                    Some(byte) => {
+                        self.bit_buffer |= (byte as u64) << self.bit_count;
+                        self.bit_count += 8;
+                    }
+                    None => break,
                 }
-                None => break,
             }
         }
-        Ok((self.bit_buffer & ((1u64 << bits) - 1)) as u32)
+        Ok((self.bit_buffer & FAST_MASK) as u32)
     }
 
+    #[inline(always)]
     fn consume(&mut self, bits: u32) {
         self.bit_buffer >>= bits;
         self.bit_count -= bits;
@@ -236,21 +297,38 @@ impl<R: Read> BitReader<R> {
         self.bit_count -= drop;
     }
 
-    fn read_aligned(&mut self, out: &mut [u8]) -> io::Result<()> {
-        for slot in out.iter_mut() {
-            if self.bit_count >= 8 {
-                *slot = (self.bit_buffer & 0xff) as u8;
-                self.bit_buffer >>= 8;
-                self.bit_count -= 8;
+    fn read_aligned(&mut self, mut out: &mut [u8]) -> io::Result<()> {
+        while !out.is_empty() && self.bit_count >= 8 {
+            out[0] = (self.bit_buffer & 0xff) as u8;
+            self.bit_buffer >>= 8;
+            self.bit_count -= 8;
+            out = &mut out[1..];
+        }
+        while !out.is_empty() {
+            let buffered = self.filled - self.position;
+            if buffered > 0 {
+                let take = buffered.min(out.len());
+                out[..take].copy_from_slice(&self.buffer[self.position..self.position + take]);
+                self.position += take;
+                out = &mut out[take..];
             } else {
-                *slot = self.next_byte()?.ok_or_else(truncated)?;
+                if self.source_exhausted {
+                    return Err(truncated());
+                }
+                let count = self.source.read(out)?;
+                if count == 0 {
+                    self.source_exhausted = true;
+                    return Err(truncated());
+                }
+                out = &mut out[count..];
             }
         }
         Ok(())
     }
 
+    #[inline(always)]
     fn decode(&mut self, table: &Huffman) -> io::Result<u16> {
-        let window = self.peek(FAST_BITS as u32)?;
+        let window = self.peek_fast()?;
         let entry = table.fast[window as usize];
         if entry != u16::MAX {
             let length = (entry & 0xf) as u32;
@@ -260,21 +338,22 @@ impl<R: Read> BitReader<R> {
             }
         }
 
-        // Slow path: walk the canonical code from FAST_BITS + 1 upward.
+        self.decode_slow(table, window)
+    }
+
+    #[cold]
+    fn decode_slow(&mut self, table: &Huffman, window: u32) -> io::Result<u16> {
         let mut code = reverse_bits(window, FAST_BITS);
-        let mut consumed = FAST_BITS as u32;
-        self.need(consumed)?;
-        self.consume(consumed);
+        self.need(FAST_BITS as u32)?;
+        self.consume(FAST_BITS as u32);
         for length in (FAST_BITS + 1)..=MAX_BITS {
             code = (code << 1) | self.take(1)?;
-            consumed += 1;
             let count = table.counts[length] as u32;
             if count > 0 && code.wrapping_sub(table.first_code[length]) < count {
                 let index = table.first_index[length] + (code - table.first_code[length]);
                 return Ok(table.symbols[index as usize]);
             }
         }
-        let _ = consumed;
         Err(invalid("invalid huffman code"))
     }
 
@@ -310,7 +389,8 @@ enum BlockState {
     Stored {
         remaining: u32,
     },
-    Huffman {
+    FixedHuffman,
+    DynamicHuffman {
         literal: Box<Huffman>,
         distance: Box<Huffman>,
     },
@@ -332,7 +412,9 @@ impl<R: Read> InflateReader<R> {
     pub fn new(source: R) -> Self {
         InflateReader {
             bits: BitReader::new(source),
-            output: Vec::with_capacity(COMPACT_THRESHOLD + WINDOW),
+            // Grow lazily: small streams avoid a 1 MiB upfront allocation,
+            // while large streams amortize compaction at COMPACT_THRESHOLD.
+            output: Vec::new(),
             read_cursor: 0,
             block: BlockState::None,
             final_block_seen: false,
@@ -385,20 +467,7 @@ impl<R: Read> InflateReader<R> {
                 };
             }
             1 => {
-                let mut literal_lengths = [0u8; 288];
-                for (symbol, slot) in literal_lengths.iter_mut().enumerate() {
-                    *slot = match symbol {
-                        0..=143 => 8,
-                        144..=255 => 9,
-                        256..=279 => 7,
-                        _ => 8,
-                    };
-                }
-                let distance_lengths = [5u8; 30];
-                self.block = BlockState::Huffman {
-                    literal: Box::new(Huffman::new(&literal_lengths)?),
-                    distance: Box::new(Huffman::new(&distance_lengths)?),
-                };
+                self.block = BlockState::FixedHuffman;
             }
             2 => {
                 let literal_count = self.bits.take(5)? as usize + 257;
@@ -413,7 +482,9 @@ impl<R: Read> InflateReader<R> {
                 }
                 let code_length_table = Huffman::new(&code_lengths)?;
 
-                let mut lengths = vec![0u8; literal_count + distance_count];
+                let total_lengths = literal_count + distance_count;
+                let mut lengths = [0u8; 286 + 30];
+                let lengths = &mut lengths[..total_lengths];
                 let mut index = 0usize;
                 while index < lengths.len() {
                     let symbol = self.bits.decode(&code_length_table)?;
@@ -431,10 +502,8 @@ impl<R: Read> InflateReader<R> {
                             if index + repeat > lengths.len() {
                                 return Err(invalid("code-length repeat overruns"));
                             }
-                            for _ in 0..repeat {
-                                lengths[index] = previous;
-                                index += 1;
-                            }
+                            lengths[index..index + repeat].fill(previous);
+                            index += repeat;
                         }
                         17 => {
                             let repeat = 3 + self.bits.take(3)? as usize;
@@ -455,7 +524,7 @@ impl<R: Read> InflateReader<R> {
                 }
                 let literal = Huffman::new(&lengths[..literal_count])?;
                 let distance = Huffman::new(&lengths[literal_count..])?;
-                self.block = BlockState::Huffman {
+                self.block = BlockState::DynamicHuffman {
                     literal: Box::new(literal),
                     distance: Box::new(distance),
                 };
@@ -468,85 +537,123 @@ impl<R: Read> InflateReader<R> {
     /// Decodes until at least `want` bytes are buffered or the stream ends.
     fn fill(&mut self, want: usize) -> io::Result<()> {
         while !self.finished && self.available() < want {
-            match &self.block {
+            match &mut self.block {
                 BlockState::None => {
                     if !self.start_block()? {
                         break;
                     }
                 }
                 BlockState::Stored { remaining } => {
-                    let remaining = *remaining;
-                    if remaining == 0 {
+                    if *remaining == 0 {
                         self.block = BlockState::None;
                         continue;
                     }
-                    let chunk = remaining.min(64 * 1024) as usize;
+                    let chunk = (*remaining).min(64 * 1024) as usize;
                     let start = self.output.len();
                     self.output.resize(start + chunk, 0);
                     self.bits.read_aligned(&mut self.output[start..])?;
                     self.total_out += chunk as u64;
-                    self.block = BlockState::Stored {
-                        remaining: remaining - chunk as u32,
-                    };
+                    *remaining -= chunk as u32;
                 }
-                BlockState::Huffman { .. } => {
-                    let (literal, distance) = match &self.block {
-                        BlockState::Huffman { literal, distance } => {
-                            (literal.clone(), distance.clone())
-                        }
-                        _ => unreachable!(),
-                    };
-                    self.decode_huffman_block(&literal, &distance, want)?;
+                BlockState::FixedHuffman => {
+                    let (literal, distance) = fixed_huffman_tables();
+                    if decode_huffman_into(
+                        &mut self.bits,
+                        &mut self.output,
+                        &mut self.total_out,
+                        self.read_cursor,
+                        literal,
+                        distance,
+                        want,
+                    )? {
+                        self.block = BlockState::None;
+                    }
+                }
+                BlockState::DynamicHuffman { literal, distance } => {
+                    if decode_huffman_into(
+                        &mut self.bits,
+                        &mut self.output,
+                        &mut self.total_out,
+                        self.read_cursor,
+                        literal,
+                        distance,
+                        want,
+                    )? {
+                        self.block = BlockState::None;
+                    }
                 }
             }
         }
         Ok(())
     }
+}
 
-    fn decode_huffman_block(
-        &mut self,
-        literal: &Huffman,
-        distance: &Huffman,
-        want: usize,
-    ) -> io::Result<()> {
-        loop {
-            if self.available() >= want {
-                return Ok(());
+/// Decodes symbols from one Huffman block without borrowing `self.block`,
+/// avoiding per-read table clones. Returns `true` when end-of-block (256) is reached.
+fn decode_huffman_into<R: Read>(
+    bits: &mut BitReader<R>,
+    output: &mut Vec<u8>,
+    total_out: &mut u64,
+    read_cursor: usize,
+    literal: &Huffman,
+    distance: &Huffman,
+    want: usize,
+) -> io::Result<bool> {
+    let target_len = read_cursor + want;
+    while output.len() < target_len {
+        let symbol = bits.decode(literal)?;
+        if symbol < 256 {
+            output.push(symbol as u8);
+            *total_out += 1;
+        } else if symbol == 256 {
+            return Ok(true);
+        } else if symbol <= 285 {
+            let index = (symbol - 257) as usize;
+            let extra = LENGTH_EXTRA[index] as u32;
+            let length = LENGTH_BASE[index] as usize
+                + if extra == 0 {
+                    0
+                } else {
+                    bits.take(extra)? as usize
+                };
+            let distance_symbol = bits.decode(distance)? as usize;
+            if distance_symbol >= DISTANCE_BASE.len() {
+                return Err(invalid("invalid distance symbol"));
             }
-            let symbol = self.bits.decode(literal)?;
-            match symbol {
-                0..=255 => {
-                    self.output.push(symbol as u8);
-                    self.total_out += 1;
-                }
-                256 => {
-                    self.block = BlockState::None;
-                    return Ok(());
-                }
-                257..=285 => {
-                    let index = (symbol - 257) as usize;
-                    let length = LENGTH_BASE[index] as usize
-                        + self.bits.take(LENGTH_EXTRA[index] as u32)? as usize;
-                    let distance_symbol = self.bits.decode(distance)? as usize;
-                    if distance_symbol >= DISTANCE_BASE.len() {
-                        return Err(invalid("invalid distance symbol"));
-                    }
-                    let back = DISTANCE_BASE[distance_symbol] as usize
-                        + self.bits.take(DISTANCE_EXTRA[distance_symbol] as u32)? as usize;
-                    if back > self.output.len() {
-                        return Err(invalid("back-reference before start of stream"));
-                    }
-                    let source = self.output.len() - back;
-                    for source in (source..).take(length) {
-                        let byte = self.output[source];
-                        self.output.push(byte);
-                    }
-                    self.total_out += length as u64;
-                }
-                _ => return Err(invalid("invalid literal/length symbol")),
+            let dextra = DISTANCE_EXTRA[distance_symbol] as u32;
+            let back = DISTANCE_BASE[distance_symbol] as usize
+                + if dextra == 0 {
+                    0
+                } else {
+                    bits.take(dextra)? as usize
+                };
+            let out_len = output.len();
+            if back > out_len {
+                return Err(invalid("back-reference before start of stream"));
             }
+            let source = out_len - back;
+            if back == 1 {
+                let byte = output[source];
+                output.resize(out_len + length, byte);
+            } else if back >= length {
+                output.extend_from_within(source..source + length);
+            } else {
+                // Overlapping RLE copy: copy initial `back` bytes, then double-copy.
+                output.reserve(length);
+                let mut copied = back;
+                output.extend_from_within(source..out_len);
+                while copied < length {
+                    let step = copied.min(length - copied);
+                    output.extend_from_within(out_len..out_len + step);
+                    copied += step;
+                }
+            }
+            *total_out += length as u64;
+        } else {
+            return Err(invalid("invalid literal/length symbol"));
         }
     }
+    Ok(false)
 }
 
 impl<R: Read> Read for InflateReader<R> {
@@ -584,12 +691,25 @@ impl Crc32 {
     }
 
     pub fn update(&mut self, data: &[u8]) {
-        let table = crc_table();
-        let mut value = self.value;
-        for byte in data {
-            value = table[((value ^ *byte as u32) & 0xff) as usize] ^ (value >> 8);
+        let t = &CRC_TABLES;
+        let mut crc = self.value;
+        let (chunks, remainder) = data.as_chunks::<8>();
+        for chunk in chunks {
+            let lo = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) ^ crc;
+            let hi = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            crc = t[7][(lo & 0xff) as usize]
+                ^ t[6][((lo >> 8) & 0xff) as usize]
+                ^ t[5][((lo >> 16) & 0xff) as usize]
+                ^ t[4][(lo >> 24) as usize]
+                ^ t[3][(hi & 0xff) as usize]
+                ^ t[2][((hi >> 8) & 0xff) as usize]
+                ^ t[1][((hi >> 16) & 0xff) as usize]
+                ^ t[0][(hi >> 24) as usize];
         }
-        self.value = value;
+        for &byte in remainder {
+            crc = t[0][((crc ^ byte as u32) & 0xff) as usize] ^ (crc >> 8);
+        }
+        self.value = crc;
     }
 
     pub fn finalize(&self) -> u32 {
@@ -597,12 +717,11 @@ impl Crc32 {
     }
 }
 
-/// The RFC 1952 §8 table, built at compile time so there is no initialization
-/// race to reason about and no `unsafe` to audit.
-static CRC_TABLE: [u32; 256] = build_crc_table();
+/// Slice-by-8 RFC 1952 §8 CRC-32 tables built at compile time (zero unsafe).
+static CRC_TABLES: [[u32; 256]; 8] = build_crc_tables();
 
-const fn build_crc_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
+const fn build_crc_tables() -> [[u32; 256]; 8] {
+    let mut tables = [[0u32; 256]; 8];
     let mut index = 0usize;
     while index < 256 {
         let mut value = index as u32;
@@ -615,14 +734,20 @@ const fn build_crc_table() -> [u32; 256] {
             };
             bit += 1;
         }
-        table[index] = value;
+        tables[0][index] = value;
         index += 1;
     }
-    table
-}
-
-fn crc_table() -> &'static [u32; 256] {
-    &CRC_TABLE
+    let mut slice = 1usize;
+    while slice < 8 {
+        let mut index = 0usize;
+        while index < 256 {
+            let prev = tables[slice - 1][index];
+            tables[slice][index] = tables[0][(prev & 0xff) as usize] ^ (prev >> 8);
+            index += 1;
+        }
+        slice += 1;
+    }
+    tables
 }
 
 /// Why a gzip stream was rejected.
@@ -684,6 +809,7 @@ pub struct GzipReader<R: Read> {
     finished: bool,
     /// Set once the trailer has been checked, so a caller can assert it ran.
     trailer_verified: bool,
+    trailer_failed: bool,
 }
 
 impl<R: Read> GzipReader<R> {
@@ -734,6 +860,7 @@ impl<R: Read> GzipReader<R> {
             crc: Crc32::new(),
             finished: false,
             trailer_verified: false,
+            trailer_failed: false,
         })
     }
 
@@ -780,7 +907,10 @@ impl<R: Read> GzipReader<R> {
 
 impl<R: Read> Read for GzipReader<R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.finished {
+        if self.trailer_failed {
+            return Err(invalid("gzip trailer verification failed"));
+        }
+        if self.finished || out.is_empty() {
             return Ok(0);
         }
         let count = match self.inner.as_mut() {
@@ -788,8 +918,11 @@ impl<R: Read> Read for GzipReader<R> {
             None => 0,
         };
         if count == 0 {
+            if let Err(error) = self.verify_trailer() {
+                self.trailer_failed = true;
+                return Err(error);
+            }
             self.finished = true;
-            self.verify_trailer()?;
             return Ok(0);
         }
         self.crc.update(&out[..count]);

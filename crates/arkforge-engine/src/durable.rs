@@ -106,63 +106,25 @@ impl DurableJournal {
                 message: error.to_string(),
             })?;
 
-        let mut journal = Journal::new();
-        let mut report = RecoveryReport {
-            records_replayed: 0,
-            torn_tail_bytes: 0,
-            existed,
-        };
-
-        let mut cursor = if bytes.is_empty() {
+        let (journal, report, cursor) = if bytes.is_empty() {
             file.write_all(MAGIC)
                 .and_then(|()| file.sync_all())
                 .map_err(|error| DurableJournalError::Io {
                     path: path.clone(),
                     message: error.to_string(),
                 })?;
-            MAGIC.len()
+            (
+                Journal::new(),
+                RecoveryReport {
+                    records_replayed: 0,
+                    torn_tail_bytes: 0,
+                    existed,
+                },
+                MAGIC.len(),
+            )
         } else {
-            if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
-                // Too short to hold a header, or holding a different one. A
-                // partial header is still a file this build must not append to.
-                return Err(DurableJournalError::NotAJournal { path });
-            }
-            MAGIC.len()
+            replay_journal_bytes(&path, &bytes, existed)?
         };
-
-        while cursor < bytes.len() {
-            let Some(length_bytes) = bytes.get(cursor..cursor + 4) else {
-                report.torn_tail_bytes = (bytes.len() - cursor) as u64;
-                break;
-            };
-            let length = u32::from_be_bytes([
-                length_bytes[0],
-                length_bytes[1],
-                length_bytes[2],
-                length_bytes[3],
-            ]);
-            if length == 0 || length > MAX_FRAME_BYTES {
-                // A zero or absurd length is not a torn write of a real record:
-                // the length is written in the same call as the body, so a
-                // crash leaves a short file, not a wrong number.
-                return Err(DurableJournalError::FrameLengthInvalid {
-                    at_offset: cursor as u64,
-                    length,
-                });
-            }
-            let body_start = cursor + 4;
-            let Some(body) = bytes.get(body_start..body_start + length as usize) else {
-                report.torn_tail_bytes = (bytes.len() - cursor) as u64;
-                break;
-            };
-            let record = JournalRecord::from_canonical_bytes(body)
-                .map_err(|error| DurableJournalError::Journal(Box::new(error)))?;
-            journal
-                .adopt(record)
-                .map_err(|error| DurableJournalError::Journal(Box::new(error)))?;
-            report.records_replayed += 1;
-            cursor = body_start + length as usize;
-        }
 
         if report.torn_tail_bytes > 0 {
             file.set_len(cursor as u64)
@@ -229,14 +191,10 @@ impl DurableJournal {
                 path: self.path.clone(),
             });
         }
-        let record = self
+        let (record, body) = self
             .journal
-            .prepare_record(kind, at_epoch_ms, job_revision, subject, facts)
+            .prepare_record_with_bytes(kind, at_epoch_ms, job_revision, subject, facts)
             .map_err(|error| DurableJournalError::Journal(Box::new(error)))?;
-
-        let body = record
-            .to_canonical_bytes()
-            .map_err(|error| DurableJournalError::Journal(Box::new(JournalError::Cbor(error))))?;
         let length = u32::try_from(body.len())
             .ok()
             .filter(|length| *length > 0 && *length <= MAX_FRAME_BYTES);
@@ -272,9 +230,6 @@ impl DurableJournal {
         }
         let policy = record.fsync_policy;
         let record_digest = record.record_digest;
-        self.journal.commit_record(record);
-        self.unsynced_records += 1;
-
         if policy == FsyncPolicy::Durable {
             if let Err(error) = self.file.sync_all() {
                 self.poisoned = true;
@@ -284,7 +239,12 @@ impl DurableJournal {
                 });
             }
             self.unsynced_records = 0;
+        } else {
+            self.unsynced_records += 1;
         }
+        // Commit into in-memory state only after durability (when required) has
+        // succeeded, so an fsync failure never makes an unsynced record visible.
+        self.journal.commit_record(record);
 
         Ok(record_digest)
     }
@@ -314,6 +274,58 @@ impl DurableJournal {
     pub fn unsynced_records(&self) -> usize {
         self.unsynced_records
     }
+}
+
+fn replay_journal_bytes(
+    path: &Path,
+    bytes: &[u8],
+    existed: bool,
+) -> Result<(Journal, RecoveryReport, usize), DurableJournalError> {
+    if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
+        // Too short to hold a header, or holding a different one. A partial
+        // header is still a file this build must not append to.
+        return Err(DurableJournalError::NotAJournal {
+            path: path.to_path_buf(),
+        });
+    }
+    let mut journal = Journal::new();
+    let mut report = RecoveryReport {
+        records_replayed: 0,
+        torn_tail_bytes: 0,
+        existed,
+    };
+    let mut cursor = MAGIC.len();
+    while cursor < bytes.len() {
+        let Some(length_bytes) = bytes.get(cursor..cursor + 4) else {
+            report.torn_tail_bytes = (bytes.len() - cursor) as u64;
+            break;
+        };
+        let length = u32::from_be_bytes([
+            length_bytes[0],
+            length_bytes[1],
+            length_bytes[2],
+            length_bytes[3],
+        ]);
+        if length == 0 || length > MAX_FRAME_BYTES {
+            return Err(DurableJournalError::FrameLengthInvalid {
+                at_offset: cursor as u64,
+                length,
+            });
+        }
+        let body_start = cursor + 4;
+        let Some(body) = bytes.get(body_start..body_start + length as usize) else {
+            report.torn_tail_bytes = (bytes.len() - cursor) as u64;
+            break;
+        };
+        let record = JournalRecord::from_canonical_bytes(body)
+            .map_err(|error| DurableJournalError::Journal(Box::new(error)))?;
+        journal
+            .adopt(record)
+            .map_err(|error| DurableJournalError::Journal(Box::new(error)))?;
+        report.records_replayed += 1;
+        cursor = body_start + length as usize;
+    }
+    Ok((journal, report, cursor))
 }
 
 #[derive(Debug)]
@@ -479,15 +491,50 @@ mod tests {
             .collect();
         drop(whole);
 
-        for cut in 0..full.len() {
-            let path = dir.file(&format!("torn-{cut}.cbor"));
-            std::fs::write(&path, &full[..cut]).unwrap();
+        // Exhaustive byte-level prefix check across every single byte offset
+        // using the exact replay parser, plus full on-disk open/truncate/fsync
+        // verification at every header and frame boundary.
+        let mut disk_cuts = std::collections::BTreeSet::from([
+            0usize,
+            1,
+            MAGIC.len().saturating_sub(1),
+            MAGIC.len(),
+            (MAGIC.len() + 1).min(full.len().saturating_sub(1)),
+            (MAGIC.len() + 4).min(full.len().saturating_sub(1)),
+            full.len() / 2,
+            full.len().saturating_sub(1),
+        ]);
+        let mut offset = MAGIC.len();
+        while offset + 4 <= full.len() {
+            let len = u32::from_be_bytes(full[offset..offset + 4].try_into().unwrap()) as usize;
+            disk_cuts.insert(offset);
+            disk_cuts.insert((offset + 2).min(full.len() - 1));
+            disk_cuts.insert((offset + 4).min(full.len() - 1));
+            disk_cuts.insert((offset + 4 + len / 2).min(full.len() - 1));
+            offset = (offset + 4 + len).min(full.len());
+            if offset < full.len() {
+                disk_cuts.insert(offset);
+            }
+        }
 
-            match DurableJournal::open(&path) {
-                Ok((torn, report)) => {
-                    torn.journal().verify().unwrap();
+        for cut in 0..full.len() {
+            if cut == 0 {
+                // Empty file on disk creates a fresh journal with MAGIC header.
+                let path = dir.file("torn-0.cbor");
+                std::fs::write(&path, &full[..0]).unwrap();
+                let (torn, report) = DurableJournal::open(&path).unwrap();
+                torn.journal().verify().unwrap();
+                assert!(torn.journal().records().is_empty());
+                assert_eq!(
+                    std::fs::metadata(&path).unwrap().len() + report.torn_tail_bytes,
+                    MAGIC.len() as u64
+                );
+                continue;
+            }
+            match replay_journal_bytes(&source, &full[..cut], true) {
+                Ok((torn, report, cursor)) => {
+                    torn.verify().unwrap();
                     let replayed: Vec<_> = torn
-                        .journal()
                         .records()
                         .iter()
                         .map(|record| record.record_digest)
@@ -497,24 +544,42 @@ mod tests {
                         written[..replayed.len()],
                         "cut at {cut} replayed something other than a prefix"
                     );
-                    // Every byte is accounted for: what survives on disk is
-                    // exactly what was replayed, and the difference from the
-                    // truncated input is exactly what the report called torn.
-                    // A cut that lands on a frame boundary loses a record with
-                    // nothing torn, which is a crash before that write began.
-                    let remaining = std::fs::metadata(&path).unwrap().len();
                     assert_eq!(
-                        remaining + report.torn_tail_bytes,
-                        cut.max(MAGIC.len()) as u64,
+                        cursor as u64 + report.torn_tail_bytes,
+                        cut as u64,
                         "cut at {cut} left bytes unaccounted for"
                     );
                 }
-                // A cut inside the header leaves a file this build must not
-                // append to; refusing is the correct answer.
                 Err(DurableJournalError::NotAJournal { .. }) => {
                     assert!(cut < MAGIC.len(), "cut at {cut} rejected a valid header");
                 }
                 Err(other) => panic!("cut at {cut}: {other}"),
+            }
+        }
+
+        for cut in disk_cuts {
+            let path = dir.file(&format!("disk-torn-{cut}.cbor"));
+            std::fs::write(&path, &full[..cut]).unwrap();
+            match DurableJournal::open(&path) {
+                Ok((torn, report)) => {
+                    torn.journal().verify().unwrap();
+                    let replayed: Vec<_> = torn
+                        .journal()
+                        .records()
+                        .iter()
+                        .map(|record| record.record_digest)
+                        .collect();
+                    assert_eq!(replayed, written[..replayed.len()]);
+                    let remaining = std::fs::metadata(&path).unwrap().len();
+                    assert_eq!(
+                        remaining + report.torn_tail_bytes,
+                        cut.max(MAGIC.len()) as u64
+                    );
+                }
+                Err(DurableJournalError::NotAJournal { .. }) => {
+                    assert!(cut < MAGIC.len(), "cut at {cut} rejected a valid header");
+                }
+                Err(other) => panic!("disk cut at {cut}: {other}"),
             }
         }
     }

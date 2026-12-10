@@ -218,6 +218,7 @@ fn the_admission_snapshot_round_trips() {
 #[test]
 fn a_snapshot_stops_being_fresh_at_its_lifetime() {
     let snapshot = snapshot();
+    assert!(!snapshot.is_fresh_at(1_769_999_999_999));
     assert!(snapshot.is_fresh_at(1_770_000_000_000));
     assert!(snapshot.is_fresh_at(1_770_000_059_999));
     assert!(!snapshot.is_fresh_at(1_770_000_060_000));

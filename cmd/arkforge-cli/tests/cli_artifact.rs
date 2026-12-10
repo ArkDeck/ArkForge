@@ -1,55 +1,19 @@
 //! Process-level contract for canonical offline artifact operations.
 
+mod common;
+
 use arkforge_artifact::fixture;
 use std::path::PathBuf;
-use std::process::Command;
-
-struct TempRuntime {
-    root: PathBuf,
-}
-
-impl TempRuntime {
-    fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "arkforge-cli-artifact-{}-{}",
-            std::process::id(),
-            std::thread::current().name().unwrap_or("test")
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        Self { root }
-    }
-
-    fn command(&self, arguments: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_arkforge"))
-            .arg("--runtime-dir")
-            .arg(&self.root)
-            .arg("--output")
-            .arg("json")
-            // Import reports which connected devices could take the firmware;
-            // with no runtime that section is unknown, and these tests assert
-            // exactly that rather than starting one.
-            .arg("--no-auto-start")
-            .args(arguments)
-            .output()
-            .expect("canonical arkforge CLI should start")
-    }
-}
-
-impl Drop for TempRuntime {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
 
 #[test]
 fn import_answers_the_whole_staging_question_in_one_call() {
-    let runtime = TempRuntime::new();
+    let runtime =
+        common::TempRuntime::new("artifact", std::thread::current().name().unwrap_or("test"));
     let input = runtime.root.join("firmware.tar.gz");
     std::fs::write(&input, fixture::dayu200_archive()).unwrap();
     let input = input.to_str().unwrap();
 
-    let imported = runtime.command(&["artifact", "import", "--file", input]);
+    let imported = runtime.json(&["artifact", "import", "--file", input]);
     assert!(imported.status.success(), "{imported:?}");
     assert!(imported.stderr.is_empty(), "{imported:?}");
     let imported = String::from_utf8(imported.stdout).unwrap();
@@ -73,7 +37,7 @@ fn import_answers_the_whole_staging_question_in_one_call() {
     let artifact_id = json_string(&imported, "artifact_id");
     assert_eq!(artifact_id.len(), 64);
 
-    let deduplicated = runtime.command(&["artifact", "import", "--file", input]);
+    let deduplicated = runtime.json(&["artifact", "import", "--file", input]);
     assert!(deduplicated.status.success(), "{deduplicated:?}");
     assert!(
         String::from_utf8(deduplicated.stdout)
@@ -81,7 +45,7 @@ fn import_answers_the_whole_staging_question_in_one_call() {
             .contains("\"deduplicated\":true")
     );
 
-    let listed = runtime.command(&["artifact", "list"]);
+    let listed = runtime.json(&["artifact", "list"]);
     assert!(listed.status.success(), "{listed:?}");
     let listed = String::from_utf8(listed.stdout).unwrap();
     assert!(listed.contains("\"schema\":\"arkforge.artifact-list/v1\""));
@@ -96,7 +60,7 @@ fn import_answers_the_whole_staging_question_in_one_call() {
         .unwrap()
         .to_path_buf();
     let profile = repo.join("profiles/dayu200.yaml");
-    let shown = runtime.command(&[
+    let shown = runtime.json(&[
         "artifact",
         "show",
         "--artifact",
@@ -114,16 +78,16 @@ fn import_answers_the_whole_staging_question_in_one_call() {
     assert!(shown.contains("\"compatible_profiles\":[\"org.openharmony.dayu200@1.0.0\"]"));
 
     // The absorbed leaf is gone, with no alias period.
-    let removed = runtime.command(&["artifact", "inspect", "--artifact", &artifact_id]);
+    let removed = runtime.json(&["artifact", "inspect", "--artifact", &artifact_id]);
     assert_eq!(removed.status.code(), Some(2), "{removed:?}");
 }
 
 #[test]
 fn an_independent_digest_mismatch_refuses_before_publication() {
-    let runtime = TempRuntime::new();
+    let runtime = common::runtime("artifact", std::thread::current().name().unwrap_or("test"));
     let input = runtime.root.join("firmware.tar.gz");
     std::fs::write(&input, fixture::dayu200_archive()).unwrap();
-    let output = runtime.command(&[
+    let output = runtime.json(&[
         "artifact",
         "import",
         "--file",
@@ -136,7 +100,7 @@ fn an_independent_digest_mismatch_refuses_before_publication() {
     let error = String::from_utf8(output.stdout).unwrap();
     assert!(error.contains("\"code\":\"ARTIFACT_IMPORT_REFUSED\""));
 
-    let listed = runtime.command(&["artifact", "list"]);
+    let listed = runtime.json(&["artifact", "list"]);
     assert!(listed.status.success());
     assert!(
         String::from_utf8(listed.stdout)

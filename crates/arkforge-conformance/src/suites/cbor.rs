@@ -8,7 +8,7 @@
 //! `cbor` family.
 
 use crate::cbor_repr::{diag, typed_json};
-use crate::json::{Json, hex, unhex};
+use crate::json::{hex, unhex};
 use crate::suites::case_id;
 use crate::tree::{Case, Tree};
 use arkforge_core::digest::{CborError, CborValue, decode_canonical};
@@ -243,14 +243,8 @@ pub fn populate(tree: &mut Tree) {
                               to the same value. `input.diag` is RFC 8949 §8 notation; \
                               `input.value` is the typed JSON form."
                     .to_string(),
-                input: Json::object(vec![
-                    ("diag", Json::str(diag(&value))),
-                    ("value", typed_json(&value)),
-                ]),
-                expected: Json::object(vec![
-                    ("hex", Json::str(hex(&encoded))),
-                    ("roundTrip", Json::Bool(true)),
-                ]),
+                input: crate::jobj! {"diag" => diag(&value), "value" => typed_json(&value)},
+                expected: crate::jobj! {"hex" => hex(&encoded), "roundTrip" => true},
             },
             vec![("encoded.cbor", encoded)],
         );
@@ -273,11 +267,8 @@ pub fn populate(tree: &mut Tree) {
             description: "A value with two equal keys has no canonical encoding; the \
                           encoder MUST refuse rather than keep either entry."
                 .to_string(),
-            input: Json::object(vec![("value", typed_json(&duplicate))]),
-            expected: Json::object(vec![
-                ("result", Json::str("reject")),
-                ("errorClass", Json::str(error_class(&error))),
-            ]),
+            input: crate::jobj! {"value" => typed_json(&duplicate)},
+            expected: crate::jobj! {"result" => "reject", "errorClass" => error_class(&error)},
         },
         Vec::new(),
     );
@@ -298,11 +289,8 @@ pub fn populate(tree: &mut Tree) {
                               the class the reference implementation reports; a port \
                               MUST reject and SHOULD report the same class."
                     .to_string(),
-                input: Json::object(vec![("hex", Json::str(hex(&bytes)))]),
-                expected: Json::object(vec![
-                    ("result", Json::str("reject")),
-                    ("errorClass", Json::str(error_class(&error))),
-                ]),
+                input: crate::jobj! {"hex" => hex(&bytes)},
+                expected: crate::jobj! {"result" => "reject", "errorClass" => error_class(&error)},
             },
             Vec::new(),
         );

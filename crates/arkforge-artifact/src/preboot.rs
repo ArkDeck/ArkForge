@@ -151,7 +151,7 @@ fn inspect_pinned(
     let support_start = (base_pin.0 + 3) & !3;
     let support_end = support_start + support_pin.0;
     let script_start = (support_end + 3) & !3;
-    if image.len() <= script_start || image.len() > MAX_IMAGE_BYTES {
+    if image.len() != MAX_IMAGE_BYTES || image.len() <= script_start {
         return Err("preboot-image-invalid");
     }
     let marker = b"nonce=";
@@ -163,14 +163,25 @@ fn inspect_pinned(
         + marker.len();
     let nonce = std::str::from_utf8(tail.get(at..at + 32).ok_or("preboot-nonce-missing")?)
         .map_err(|_| "preboot-nonce-invalid")?;
-    if derive_pinned(
-        &image[..base_pin.0],
-        &image[support_start..support_end],
-        nonce,
-        base_pin,
-        support_pin,
-    )? != image
-    {
+    if !hex(nonce, 32) {
+        return Err("preboot-nonce-invalid");
+    }
+    if sha256(&image[..base_pin.0]) != base_pin.1 {
+        return Err("preboot-original-ramdisk-not-pinned");
+    }
+    if sha256(&image[support_start..support_end]) != support_pin.1 {
+        return Err("preboot-support-archive-not-pinned");
+    }
+    let expected_overlay = overlay(nonce);
+    let overlay_end = script_start + expected_overlay.len();
+    if overlay_end > MAX_IMAGE_BYTES {
+        return Err("preboot-image-too-large");
+    }
+    let exact = image[base_pin.0..support_start].iter().all(|&b| b == 0)
+        && image[support_end..script_start].iter().all(|&b| b == 0)
+        && image[script_start..overlay_end] == expected_overlay
+        && image[overlay_end..].iter().all(|&b| b == 0);
+    if !exact {
         return Err("preboot-image-not-exact-derivative");
     }
     Ok(nonce.into())

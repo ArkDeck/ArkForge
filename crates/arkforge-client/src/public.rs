@@ -4,22 +4,13 @@
 //! not accept an arbitrary socket path and it never opens the controller
 //! authority surface.
 
-use arkforge_ipc::framing::{read_frame, write_frame};
+use crate::{PUBLIC_PROFILE, Session, decode_repeated_messages, encode_strings};
 use arkforge_ipc::messages::{
-    Assessment, ErrorBody, Hello, HelloAck, InspectArtifactResponse, JobEvent, JobSummary,
-    KeyValue, MaterializePlanResponse, Request, Response, WatchJobRequest,
+    Assessment, InspectArtifactResponse, JobEvent, JobSummary, KeyValue, MaterializePlanResponse,
 };
-use arkforge_ipc::{Api, PROTOCOL_MAJOR, PROTOCOL_MINOR, SessionKind, Status, wire};
-use arkforge_platform::{LocalChannel, LocalEndpoint, LocalStream};
+use arkforge_ipc::{Api, proto_codec, wire};
 use std::path::Path;
 use std::time::Duration;
-
-/// How long the public handshake waits for the daemon's first word.
-///
-/// Connecting proves a socket exists, not that anyone is serving it yet. This
-/// bounds only the handshake — a session that has been acknowledged goes back
-/// to waiting as long as the work takes.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientError {
@@ -46,19 +37,6 @@ impl ClientError {
             retryable,
         }
     }
-
-    fn transport(message: impl Into<String>) -> Self {
-        Self::new("IPC_IO_FAILED", message, 10, true)
-    }
-
-    fn decode(context: &str, error: impl std::fmt::Display) -> Self {
-        Self::new(
-            "IPC_RESPONSE_INVALID",
-            format!("{context}: {error}"),
-            10,
-            false,
-        )
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -71,11 +49,23 @@ pub struct DeviceObservationView {
     pub identity_strength: String,
     pub malformed_descriptor: bool,
     pub protocol_identity: Vec<KeyValue>,
-    /// Domain-separated digest only; the raw descriptor serial/connect key is
-    /// never exposed on the public socket.
+    /// Domain-separated digest only; raw descriptor serial/connect key is never exposed publicly.
     pub serial_sha256: String,
     pub serial_evidence_kind: String,
 }
+
+proto_codec!(DeviceObservationView {
+    1: observation_id => string,
+    2: observed_at_epoch_ms => u64,
+    3: mode => string,
+    4: topology_sha256 => string,
+    5: descriptor_sha256 => string,
+    6: identity_strength => string,
+    7: malformed_descriptor => bool,
+    8: protocol_identity => vec_msg(KeyValue),
+    9: serial_sha256 => string,
+    10: serial_evidence_kind => string,
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceProbeView {
@@ -98,6 +88,18 @@ pub struct RecoveryGuideView {
     pub contract_sha256: String,
 }
 
+proto_codec!(RecoveryGuideView {
+    1: job_id => string,
+    2: original_state => string,
+    3: original_outcome_immutable => bool,
+    4: automatic_replay_forbidden => bool,
+    5: actions => vec_string,
+    6: complete_overwrite_supported => bool,
+    7: contract_id => string,
+    8: contract_version => string,
+    9: contract_sha256 => string,
+});
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicRuntimeInfo {
     pub protocol_major: u32,
@@ -110,141 +112,31 @@ pub struct PublicRuntimeInfo {
 }
 
 #[derive(Debug)]
-pub struct PublicClient {
-    stream: Option<LocalStream>,
-    next_request: u64,
-    runtime_info: PublicRuntimeInfo,
-}
+pub struct PublicClient(Session);
 
 impl PublicClient {
     pub fn connect(runtime_dir: &Path) -> Result<Self, ClientError> {
-        Self::connect_inner(runtime_dir, None)
+        Session::connect(PUBLIC_PROFILE, runtime_dir, None).map(Self)
     }
 
     /// Bounds idle reads on a separate inspection/assessment connection.
-    /// Default `connect` remains unbounded after its handshake. This is not a
-    /// write or whole-request deadline. A failed exchange closes the connection
-    /// without retrying, so its delayed response cannot answer another request.
     pub fn connect_with_read_timeout(
         runtime_dir: &Path,
         timeout: Duration,
     ) -> Result<Self, ClientError> {
-        if timeout.is_zero() {
-            return Err(ClientError::new(
-                "INVALID_TIMEOUT",
-                "The public read timeout must be positive.",
-                2,
-                false,
-            ));
-        }
-        Self::connect_inner(runtime_dir, Some(timeout))
-    }
-
-    fn connect_inner(
-        runtime_dir: &Path,
-        read_timeout: Option<Duration>,
-    ) -> Result<Self, ClientError> {
-        let endpoint = LocalEndpoint::for_runtime(runtime_dir, LocalChannel::Public);
-        let mut stream = LocalStream::connect(&endpoint).map_err(|error| {
-            ClientError::new(
-                "DAEMON_UNAVAILABLE",
-                format!(
-                    "Cannot connect to the ArkForge public runtime at {}: {error}",
-                    endpoint.display()
-                ),
-                5,
-                true,
-            )
-        })?;
-        stream
-            .set_read_timeout(Some(
-                read_timeout
-                    .unwrap_or(HANDSHAKE_TIMEOUT)
-                    .min(HANDSHAKE_TIMEOUT),
-            ))
-            .map_err(|error| {
-                ClientError::transport(format!("Cannot bound the public handshake: {error}"))
-            })?;
-        let hello = Hello {
-            protocol_major: PROTOCOL_MAJOR,
-            protocol_minor: PROTOCOL_MINOR,
-            session_kind: SessionKind::Public,
-        };
-        write_frame(&mut stream, &hello.encode()).map_err(|error| {
-            ClientError::transport(format!("Cannot send the public handshake: {error}"))
-        })?;
-        let frame = read_frame(&mut stream)
-            .map_err(|error| {
-                ClientError::transport(format!(
-                    "Cannot read the public handshake response: {error}"
-                ))
-            })?
-            .ok_or_else(|| {
-                ClientError::transport("The daemon closed during the public handshake.")
-            })?;
-        let ack = HelloAck::decode(&frame)
-            .map_err(|error| ClientError::decode("Invalid public handshake", error))?;
-        if let Some(refusal) = ack.refusal {
-            return Err(ClientError::new(
-                "PROTOCOL_REFUSED",
-                format!("The daemon refused the public session: {refusal}"),
-                3,
-                false,
-            ));
-        }
-        if ack.protocol_major != PROTOCOL_MAJOR || ack.session_kind != SessionKind::Public {
-            return Err(ClientError::new(
-                "PROTOCOL_REFUSED",
-                format!(
-                    "The daemon acknowledged protocol {}.{} as {:?}, not ArkForge public protocol {}.{}.",
-                    ack.protocol_major,
-                    ack.protocol_minor,
-                    ack.session_kind,
-                    PROTOCOL_MAJOR,
-                    PROTOCOL_MINOR
-                ),
-                3,
-                false,
-            ));
-        }
-        // Default sessions can legitimately wait on a followed job. Only a
-        // caller that explicitly requested bounded reads keeps a timeout.
-        stream.set_read_timeout(read_timeout).map_err(|error| {
-            ClientError::transport(format!("Cannot configure the public session wait: {error}"))
-        })?;
-        Ok(Self {
-            stream: Some(stream),
-            next_request: 1,
-            runtime_info: PublicRuntimeInfo {
-                protocol_major: ack.protocol_major,
-                protocol_minor: ack.protocol_minor,
-                daemon_version: ack.daemon_version,
-                execution_ready: ack.execution_ready,
-                execution_blockers: ack.execution_blockers,
-                toolchain_id: ack.toolchain_id,
-                toolchain_sha256: ack.toolchain_sha256,
-            },
-        })
+        Session::connect(PUBLIC_PROFILE, runtime_dir, Some(timeout)).map(Self)
     }
 
     pub fn runtime_info(&self) -> &PublicRuntimeInfo {
-        &self.runtime_info
+        self.0.runtime_info()
     }
 
-    /// Bounds every later wait of this session for the daemon to answer, or
-    /// removes the bound with `None` (the default once the handshake is done).
-    /// A caller that must not hang on a daemon that stopped answering sets one.
     pub fn set_timeout(&mut self, timeout: Option<Duration>) -> Result<(), ClientError> {
-        let stream = self.stream.as_mut().ok_or_else(|| {
-            ClientError::transport("Cannot bound the public session: connection is closed")
-        })?;
-        stream.set_read_timeout(timeout).map_err(|error| {
-            ClientError::transport(format!("Cannot bound the public session: {error}"))
-        })
+        self.0.set_timeout(timeout)
     }
 
     pub fn device_list(&mut self) -> Result<Vec<DeviceObservationView>, ClientError> {
-        let payload = self.call(Api::DiscoverDevices, Vec::new())?;
+        let payload = self.0.call(Api::DiscoverDevices, Vec::new())?;
         decode_observations(&payload)
     }
 
@@ -253,10 +145,9 @@ impl PublicClient {
         device_id: &str,
         profile_id: &str,
     ) -> Result<DeviceProbeView, ClientError> {
-        let mut request = Vec::new();
-        wire::write_string(&mut request, 1, device_id);
-        wire::write_string(&mut request, 2, profile_id);
-        let payload = self.call(Api::ProbeDevice, request)?;
+        let payload = self
+            .0
+            .call(Api::ProbeDevice, encode_strings(&[device_id, profile_id]))?;
         decode_probe(&payload)
     }
 
@@ -264,11 +155,11 @@ impl PublicClient {
         &mut self,
         artifact_id: &str,
     ) -> Result<InspectArtifactResponse, ClientError> {
-        let mut request = Vec::new();
-        wire::write_string(&mut request, 1, artifact_id);
-        let payload = self.call(Api::InspectArtifact, request)?;
+        let payload = self
+            .0
+            .call(Api::InspectArtifact, encode_strings(&[artifact_id]))?;
         InspectArtifactResponse::decode(&payload)
-            .map_err(|error| ClientError::decode("Invalid artifact manifest", error))
+            .map_err(|e| PUBLIC_PROFILE.invalid("Invalid artifact manifest", e))
     }
 
     pub fn flash_assess(
@@ -278,9 +169,9 @@ impl PublicClient {
         device_id: &str,
     ) -> Result<Assessment, ClientError> {
         let request = encode_public_assessment(artifact_id, profile_id, device_id);
-        let payload = self.call(Api::MaterializePlan, request)?;
+        let payload = self.0.call(Api::MaterializePlan, request)?;
         match MaterializePlanResponse::decode(&payload)
-            .map_err(|error| ClientError::decode("Invalid flash assessment", error))?
+            .map_err(|e| PUBLIC_PROFILE.invalid("Invalid flash assessment", e))?
         {
             MaterializePlanResponse::Assessment(assessment) => Ok(assessment),
             MaterializePlanResponse::Plan(_) => Err(ClientError::new(
@@ -293,15 +184,25 @@ impl PublicClient {
     }
 
     pub fn job_list(&mut self) -> Result<Vec<JobSummary>, ClientError> {
-        let payload = self.call(Api::ListJobs, Vec::new())?;
-        decode_job_summaries(&payload)
+        let payload = self.0.call(Api::ListJobs, Vec::new())?;
+        decode_repeated_messages(
+            &payload,
+            1,
+            "Invalid job summary",
+            PUBLIC_PROFILE,
+            JobSummary::decode,
+        )
     }
 
     pub fn job_show(&mut self, job_id: &str) -> Result<JobSummary, ClientError> {
-        let mut request = Vec::new();
-        wire::write_string(&mut request, 1, job_id);
-        let payload = self.call(Api::GetJob, request)?;
-        let mut summaries = decode_job_summaries(&payload)?;
+        let payload = self.0.call(Api::GetJob, encode_strings(&[job_id]))?;
+        let mut summaries = decode_repeated_messages(
+            &payload,
+            1,
+            "Invalid job summary",
+            PUBLIC_PROFILE,
+            JobSummary::decode,
+        )?;
         if summaries.len() != 1 {
             return Err(ClientError::new(
                 "IPC_RESPONSE_INVALID",
@@ -321,165 +222,41 @@ impl PublicClient {
         job_id: &str,
         after_sequence: u64,
     ) -> Result<Vec<JobEvent>, ClientError> {
-        let request = WatchJobRequest {
-            job_id: job_id.to_string(),
-            from_sequence: after_sequence,
-        };
-        let payload = self.call(Api::WatchJob, request.encode())?;
-        let mut events = Vec::new();
-        let mut reader = wire::Reader::new(&payload);
-        while let Some((field, value)) = reader
-            .next_field()
-            .map_err(|error| ClientError::decode("Invalid job event list", error))?
-        {
-            if field == 1 {
-                events.push(
-                    JobEvent::decode(
-                        value
-                            .as_bytes()
-                            .map_err(|error| ClientError::decode("Invalid job event", error))?,
-                    )
-                    .map_err(|error| ClientError::decode("Invalid job event", error))?,
-                );
-            }
-        }
-        if events
-            .windows(2)
-            .any(|pair| pair[0].sequence >= pair[1].sequence)
-        {
-            return Err(ClientError::new(
-                "IPC_RESPONSE_INVALID",
-                "watchJob returned events outside strict sequence order.",
-                10,
-                false,
-            ));
-        }
-        Ok(events)
+        self.0.job_events(job_id, after_sequence, true)
     }
 
     pub fn recovery_guide(&mut self, job_id: &str) -> Result<RecoveryGuideView, ClientError> {
-        let mut request = Vec::new();
-        wire::write_string(&mut request, 1, job_id);
-        let payload = self.call(Api::GetRecoveryGuide, request)?;
+        let payload = self
+            .0
+            .call(Api::GetRecoveryGuide, encode_strings(&[job_id]))?;
         decode_recovery_guide(&payload)
-    }
-
-    fn call(&mut self, api: Api, payload: Vec<u8>) -> Result<Vec<u8>, ClientError> {
-        let mut stream = self.stream.take().ok_or_else(|| {
-            ClientError::transport("The public connection is closed after a failed exchange.")
-        })?;
-        let request_id = format!("arkforge-{}-{}", std::process::id(), self.next_request);
-        self.next_request += 1;
-        let request = Request {
-            request_id: request_id.clone(),
-            api,
-            payload,
-        };
-        write_frame(&mut stream, &request.encode())
-            .map_err(|error| ClientError::transport(format!("Cannot send {api}: {error}")))?;
-        let frame = read_frame(&mut stream)
-            .map_err(|error| {
-                ClientError::transport(format!("Cannot read the {api} response: {error}"))
-            })?
-            .ok_or_else(|| {
-                ClientError::transport(format!(
-                    "The daemon closed before returning the {api} response."
-                ))
-            })?;
-        let response = Response::decode(&frame)
-            .map_err(|error| ClientError::decode("Invalid response envelope", error))?;
-        if response.request_id != request_id || response.api != api {
-            return Err(ClientError::new(
-                "IPC_RESPONSE_MISMATCH",
-                format!(
-                    "Expected {api} response {request_id}, received {} response {}.",
-                    response.api, response.request_id
-                ),
-                10,
-                false,
-            ));
-        }
-        if response.status == Status::Ok {
-            self.stream = Some(stream);
-            return Ok(response.payload);
-        }
-        let error = ErrorBody::decode(&response.payload)
-            .map_err(|decode| ClientError::decode("Invalid daemon error", decode))?;
-        self.stream = Some(stream);
-        let (exit_code, retryable) = match response.status {
-            Status::InvalidArgument => (2, false),
-            Status::NotFound => (5, false),
-            Status::Refused => (3, false),
-            Status::Unavailable => (3, true),
-            Status::Internal => (10, true),
-            Status::Ok => unreachable!(),
-        };
-        Err(ClientError::new(
-            error.code,
-            error.message,
-            exit_code,
-            retryable,
-        ))
     }
 }
 
 pub(crate) fn decode_observations(
     payload: &[u8],
 ) -> Result<Vec<DeviceObservationView>, ClientError> {
-    let mut observations = Vec::new();
-    let mut reader = wire::Reader::new(payload);
-    while let Some((field, value)) = reader
-        .next_field()
-        .map_err(|error| ClientError::decode("Invalid device list", error))?
-    {
-        if field == 1 {
-            observations.push(decode_observation(value.as_bytes().map_err(|error| {
-                ClientError::decode("Invalid device observation", error)
-            })?)?);
-        }
+    let items = decode_repeated_messages(
+        payload,
+        1,
+        "Invalid device observation",
+        PUBLIC_PROFILE,
+        DeviceObservationView::decode,
+    )?;
+    if items.iter().any(|o| o.observation_id.is_empty()) {
+        return Err(ClientError::new(
+            "IPC_RESPONSE_INVALID",
+            "A device observation has no observation_id.",
+            10,
+            false,
+        ));
     }
-    Ok(observations)
+    Ok(items)
 }
 
 fn decode_observation(payload: &[u8]) -> Result<DeviceObservationView, ClientError> {
-    let mut observation = DeviceObservationView::default();
-    let mut reader = wire::Reader::new(payload);
-    while let Some((field, value)) = reader
-        .next_field()
-        .map_err(|error| ClientError::decode("Invalid device observation", error))?
-    {
-        match field {
-            1 => observation.observation_id = string_value(value, field, "device observation")?,
-            2 => {
-                observation.observed_at_epoch_ms = value.as_u64().map_err(|error| {
-                    ClientError::decode("Invalid device observation time", error)
-                })?
-            }
-            3 => observation.mode = string_value(value, field, "device mode")?,
-            4 => observation.topology_sha256 = string_value(value, field, "topology digest")?,
-            5 => observation.descriptor_sha256 = string_value(value, field, "descriptor digest")?,
-            6 => observation.identity_strength = string_value(value, field, "identity strength")?,
-            7 => {
-                observation.malformed_descriptor = value
-                    .as_bool()
-                    .map_err(|error| ClientError::decode("Invalid descriptor status", error))?
-            }
-            8 => {
-                observation.protocol_identity.push(
-                    KeyValue::decode(value.as_bytes().map_err(|error| {
-                        ClientError::decode("Invalid protocol identity", error)
-                    })?)
-                    .map_err(|error| ClientError::decode("Invalid protocol identity", error))?,
-                )
-            }
-            9 => observation.serial_sha256 = string_value(value, field, "serial digest")?,
-            10 => {
-                observation.serial_evidence_kind =
-                    string_value(value, field, "serial evidence kind")?
-            }
-            _ => {}
-        }
-    }
+    let observation = DeviceObservationView::decode(payload)
+        .map_err(|e| PUBLIC_PROFILE.invalid("Invalid device observation", e))?;
     if observation.observation_id.is_empty() {
         return Err(ClientError::new(
             "IPC_RESPONSE_INVALID",
@@ -499,24 +276,35 @@ fn decode_probe(payload: &[u8]) -> Result<DeviceProbeView, ClientError> {
     let mut reader = wire::Reader::new(payload);
     while let Some((field, value)) = reader
         .next_field()
-        .map_err(|error| ClientError::decode("Invalid device probe", error))?
+        .map_err(|e| PUBLIC_PROFILE.invalid("Invalid device probe", e))?
     {
         match field {
             1 => {
-                observation = Some(decode_observation(value.as_bytes().map_err(|error| {
-                    ClientError::decode("Invalid probed observation", error)
-                })?)?)
+                observation =
+                    Some(decode_observation(value.as_bytes().map_err(|e| {
+                        PUBLIC_PROFILE.invalid("Invalid probed observation", e)
+                    })?)?)
             }
             2 => protocol_facts.push(
                 KeyValue::decode(
                     value
                         .as_bytes()
-                        .map_err(|error| ClientError::decode("Invalid probe fact", error))?,
+                        .map_err(|e| PUBLIC_PROFILE.invalid("Invalid probe fact", e))?,
                 )
-                .map_err(|error| ClientError::decode("Invalid probe fact", error))?,
+                .map_err(|e| PUBLIC_PROFILE.invalid("Invalid probe fact", e))?,
             ),
-            3 => profile_id = string_value(value, field, "probe profile")?,
-            4 => facts_sha256 = string_value(value, field, "probe facts digest")?,
+            3 => {
+                profile_id = value
+                    .as_str(field)
+                    .map_err(|e| PUBLIC_PROFILE.invalid("Invalid probe profile", e))?
+                    .to_owned()
+            }
+            4 => {
+                facts_sha256 = value
+                    .as_str(field)
+                    .map_err(|e| PUBLIC_PROFILE.invalid("Invalid probe facts digest", e))?
+                    .to_owned()
+            }
             _ => {}
         }
     }
@@ -535,61 +323,9 @@ fn decode_probe(payload: &[u8]) -> Result<DeviceProbeView, ClientError> {
     })
 }
 
-fn decode_job_summaries(payload: &[u8]) -> Result<Vec<JobSummary>, ClientError> {
-    let mut summaries = Vec::new();
-    let mut reader = wire::Reader::new(payload);
-    while let Some((field, value)) = reader
-        .next_field()
-        .map_err(|error| ClientError::decode("Invalid job list", error))?
-    {
-        if field == 1 {
-            summaries.push(
-                JobSummary::decode(
-                    value
-                        .as_bytes()
-                        .map_err(|error| ClientError::decode("Invalid job summary", error))?,
-                )
-                .map_err(|error| ClientError::decode("Invalid job summary", error))?,
-            );
-        }
-    }
-    Ok(summaries)
-}
-
 fn decode_recovery_guide(payload: &[u8]) -> Result<RecoveryGuideView, ClientError> {
-    let mut guide = RecoveryGuideView::default();
-    let mut reader = wire::Reader::new(payload);
-    while let Some((field, value)) = reader
-        .next_field()
-        .map_err(|error| ClientError::decode("Invalid recovery guide", error))?
-    {
-        match field {
-            1 => guide.job_id = string_value(value, field, "recovery job")?,
-            2 => guide.original_state = string_value(value, field, "original job state")?,
-            3 => {
-                guide.original_outcome_immutable = value.as_bool().map_err(|error| {
-                    ClientError::decode("Invalid recovery immutability flag", error)
-                })?
-            }
-            4 => {
-                guide.automatic_replay_forbidden = value
-                    .as_bool()
-                    .map_err(|error| ClientError::decode("Invalid recovery replay flag", error))?
-            }
-            5 => guide
-                .actions
-                .push(string_value(value, field, "recovery action")?),
-            6 => {
-                guide.complete_overwrite_supported = value
-                    .as_bool()
-                    .map_err(|error| ClientError::decode("Invalid recovery support flag", error))?
-            }
-            7 => guide.contract_id = string_value(value, field, "recovery contract id")?,
-            8 => guide.contract_version = string_value(value, field, "recovery contract version")?,
-            9 => guide.contract_sha256 = string_value(value, field, "recovery contract digest")?,
-            _ => {}
-        }
-    }
+    let guide = RecoveryGuideView::decode(payload)
+        .map_err(|e| PUBLIC_PROFILE.invalid("Invalid recovery guide", e))?;
     if guide.job_id.is_empty() {
         return Err(ClientError::new(
             "IPC_RESPONSE_INVALID",
@@ -601,24 +337,8 @@ fn decode_recovery_guide(payload: &[u8]) -> Result<RecoveryGuideView, ClientErro
     Ok(guide)
 }
 
-fn string_value(
-    value: wire::FieldValue<'_>,
-    field: u32,
-    context: &str,
-) -> Result<String, ClientError> {
-    value
-        .as_str(field)
-        .map(str::to_string)
-        .map_err(|error| ClientError::decode(&format!("Invalid {context}"), error))
-}
-
 fn encode_public_assessment(artifact_id: &str, profile_id: &str, device_id: &str) -> Vec<u8> {
-    let mut request = Vec::new();
-    wire::write_string(&mut request, 1, artifact_id);
-    wire::write_string(&mut request, 2, profile_id);
-    wire::write_string(&mut request, 3, device_id);
-    wire::write_string(&mut request, 4, "fullRestore");
-    request
+    encode_strings(&[artifact_id, profile_id, device_id, "fullRestore"])
 }
 
 #[cfg(test)]
@@ -636,26 +356,22 @@ mod tests {
 
     #[test]
     fn observation_decoder_preserves_agent_visible_identity_evidence() {
-        let mut encoded = Vec::new();
-        wire::write_string(&mut encoded, 1, "OBS-1");
-        wire::write_uint64(&mut encoded, 2, 42);
-        wire::write_string(&mut encoded, 3, "loader");
-        wire::write_string(&mut encoded, 4, "topology");
-        wire::write_string(&mut encoded, 5, "descriptor");
-        wire::write_string(&mut encoded, 6, "serialAndTopology");
-        wire::write_bool(&mut encoded, 7, false);
-        wire::write_message(
-            &mut encoded,
-            8,
-            &KeyValue {
+        let encoded = DeviceObservationView {
+            observation_id: "OBS-1".into(),
+            observed_at_epoch_ms: 42,
+            mode: "loader".into(),
+            topology_sha256: "topology".into(),
+            descriptor_sha256: "descriptor".into(),
+            identity_strength: "serialAndTopology".into(),
+            malformed_descriptor: false,
+            protocol_identity: vec![KeyValue {
                 key: "usbVendorId".into(),
                 value: "2207".into(),
-            }
-            .encode(),
-        );
-        wire::write_string(&mut encoded, 9, "serial-digest");
-        wire::write_string(&mut encoded, 10, "descriptor");
-
+            }],
+            serial_sha256: "serial-digest".into(),
+            serial_evidence_kind: "descriptor".into(),
+        }
+        .encode();
         let decoded = decode_observation(&encoded).unwrap();
         assert_eq!(decoded.observation_id, "OBS-1");
         assert_eq!(decoded.protocol_identity[0].key, "usbVendorId");
@@ -666,17 +382,18 @@ mod tests {
 
     #[test]
     fn recovery_decoder_carries_no_replay_guards_and_contract_identity() {
-        let mut encoded = Vec::new();
-        wire::write_string(&mut encoded, 1, "JOB-1");
-        wire::write_string(&mut encoded, 2, "outcomeUnknown");
-        wire::write_bool(&mut encoded, 3, true);
-        wire::write_bool(&mut encoded, 4, true);
-        wire::write_string(&mut encoded, 5, "do not replay");
-        wire::write_bool(&mut encoded, 6, true);
-        wire::write_string(&mut encoded, 7, "complete-overwrite");
-        wire::write_string(&mut encoded, 8, "1");
-        wire::write_string(&mut encoded, 9, "contract-digest");
-
+        let encoded = RecoveryGuideView {
+            job_id: "JOB-1".into(),
+            original_state: "outcomeUnknown".into(),
+            original_outcome_immutable: true,
+            automatic_replay_forbidden: true,
+            actions: vec!["do not replay".into()],
+            complete_overwrite_supported: true,
+            contract_id: "complete-overwrite".into(),
+            contract_version: "1".into(),
+            contract_sha256: "contract-digest".into(),
+        }
+        .encode();
         let decoded = decode_recovery_guide(&encoded).unwrap();
         assert!(decoded.original_outcome_immutable);
         assert!(decoded.automatic_replay_forbidden);

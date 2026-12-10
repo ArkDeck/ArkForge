@@ -23,7 +23,7 @@
 
 use crate::durable::{DurableJournal, DurableJournalError};
 use crate::journal::JournalRecordKind;
-use crate::recovery::{PermitDisposition, PermitLedger, fact};
+use crate::recovery::{PermitDisposition, fact};
 use arkforge_authority_api::ControllerPairingSecret;
 use arkforge_authority_api::{
     DispatchIntent, PermitVerificationError, StepPermit, VerifiedStepPermit, verify_permit,
@@ -180,7 +180,7 @@ pub fn admit_step(
     intent: &DispatchIntent,
 ) -> Result<AdmittedStep, StepError> {
     let permit_id = permit.permit_id.as_str().to_string();
-    let ledger = PermitLedger::from_journal(journal.journal());
+    let ledger = journal.journal().permit_ledger();
 
     match ledger.disposition(&permit_id) {
         PermitDisposition::Unseen => {}

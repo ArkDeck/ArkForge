@@ -1,0 +1,103 @@
+{
+  "id": "AF-CONF-CRASH-023",
+  "suite": "crash",
+  "title": "checkpoint recorded before receipt: out-of-order journal fails closed to outcomeUnknown",
+  "kind": "derive",
+  "requirements": ["AF-CRASH-002", "AF-AUTH-P-001", "AF-CRASH-R-004", "AF-CRASH-R-006"],
+  "description": "Replay the records with the supplied subject (atEpochMs 1010, 1020, …; jobRevision 1), then derive the crash disposition for job JOB-1 and the permit ledger. `journal-frames.bin` holds the same records framed as on disk, without the file magic.",
+  "input": {
+    "jobId": "JOB-1",
+    "records": [
+      {
+        "subject": "JOB-1",
+        "kind": "jobCreated",
+        "facts": {
+          "jobId": "JOB-1"
+        }
+      },
+      {
+        "subject": "JOB-1",
+        "kind": "stepPermitAccepted",
+        "facts": {
+          "jobId": "JOB-1",
+          "stepId": "STEP-1",
+          "permitId": "PERMIT-1"
+        }
+      },
+      {
+        "subject": "JOB-1",
+        "kind": "stepIntentRecorded",
+        "facts": {
+          "jobId": "JOB-1",
+          "stepId": "STEP-1",
+          "permitId": "PERMIT-1"
+        }
+      },
+      {
+        "subject": "JOB-1",
+        "kind": "permitConsuming",
+        "facts": {
+          "jobId": "JOB-1",
+          "permitId": "PERMIT-1"
+        }
+      },
+      {
+        "subject": "JOB-1",
+        "kind": "externalDispatchStarted",
+        "facts": {
+          "jobId": "JOB-1",
+          "permitId": "PERMIT-1"
+        }
+      },
+      {
+        "subject": "JOB-1",
+        "kind": "stepCheckpointed",
+        "facts": {
+          "jobId": "JOB-1",
+          "stepId": "STEP-1",
+          "permitId": "PERMIT-1"
+        }
+      },
+      {
+        "subject": "JOB-1",
+        "kind": "semanticReceiptRecorded",
+        "facts": {
+          "jobId": "JOB-1",
+          "permitId": "PERMIT-1",
+          "receiptDigest": "abc123"
+        }
+      },
+      {
+        "subject": "JOB-1",
+        "kind": "permitConsumed",
+        "facts": {
+          "jobId": "JOB-1",
+          "permitId": "PERMIT-1",
+          "receiptDigest": "abc123"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "crashDisposition": {
+      "row": "outcomeUnknown",
+      "permitsExternalEffect": false,
+      "permitId": "PERMIT-1"
+    },
+    "permitLedger": [
+      {
+        "permitId": "PERMIT-1",
+        "disposition": "consumed",
+        "permitsDispatch": false,
+        "receiptDigest": "abc123"
+      }
+    ],
+    "unresolvedPermits": []
+  },
+  "files": {
+    "journal-frames.bin": {
+      "bytes": 2035,
+      "sha256": "81de5c5c5f8cc08956408cce0b2c9a18ec41d3e47372898ddff6a4fa5393f93d"
+    }
+  }
+}

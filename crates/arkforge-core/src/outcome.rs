@@ -5,8 +5,6 @@
 //! 4.3). Two copies of a four-variant enum on either side of that boundary is
 //! how the two spellings drift.
 
-use crate::digest::{CanonicalCbor, CborValue};
-
 /// How an action ended.
 ///
 /// `exit 0` is not a variant, because a zero exit is not a disposition
@@ -24,27 +22,17 @@ pub enum ActionDisposition {
     OutcomeUnknown,
 }
 
-impl ActionDisposition {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ActionDisposition::SemanticSuccess => "semanticSuccess",
-            ActionDisposition::ConfirmedNoEffect => "confirmedNoEffect",
-            ActionDisposition::ConfirmedPartialEffect => "confirmedPartialEffect",
-            ActionDisposition::OutcomeUnknown => "outcomeUnknown",
-        }
-    }
+crate::string_enum!(cbor ActionDisposition {
+    SemanticSuccess => "semanticSuccess",
+    ConfirmedNoEffect => "confirmedNoEffect",
+    ConfirmedPartialEffect => "confirmedPartialEffect",
+    OutcomeUnknown => "outcomeUnknown",
+});
 
+impl ActionDisposition {
     /// Whether this outcome permits any further dispatch of the same action.
     pub fn permits_redispatch(self) -> bool {
-        // Never, for any variant. The method exists so the answer is stated
-        // once, in a place a caller can reach, rather than assumed.
         false
-    }
-}
-
-impl CanonicalCbor for ActionDisposition {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
     }
 }
 

@@ -23,8 +23,6 @@
 
 use crate::jobs::{DispatchOutcome, PendingDispatch};
 use arkforge_artifact::cas::{CasQuota, ContentAddressedStore};
-use arkforge_artifact::dayu200;
-use arkforge_artifact::staging::stage_members;
 use arkforge_core::Sha256Digest;
 use arkforge_core::digest::Sha256;
 use arkforge_core::effect::PersistentEffect;
@@ -567,22 +565,30 @@ fn materialize_staging_cache(
     let build = (|| -> Result<(), DispatchFailure> {
         let store = ContentAddressedStore::open(store_root, CasQuota::dayu200_default())
             .map_err(|error| DispatchFailure::BeforeAnyEffect(error.to_string()))?;
-        let manifest = dayu200::inspect(
+        let wanted_expected: BTreeMap<String, (u64, Sha256Digest)> = expected
+            .iter()
+            .map(|(name, image)| (name.clone(), (image.size_bytes, image.sha256)))
+            .collect();
+        let report = arkforge_artifact::staging::stage_members_expected(
             store
                 .open_object(&artifact_digest)
                 .map_err(|error| DispatchFailure::BeforeAnyEffect(error.to_string()))?,
-        )
-        .map_err(|error| DispatchFailure::BeforeAnyEffect(error.to_string()))?;
-        let wanted: BTreeSet<String> = expected.keys().cloned().collect();
-        let report = stage_members(
-            store
-                .open_object(&artifact_digest)
-                .map_err(|error| DispatchFailure::BeforeAnyEffect(error.to_string()))?,
-            &manifest,
-            &wanted,
+            &wanted_expected,
             &temporary,
         )
-        .map_err(|error| DispatchFailure::BeforeAnyEffect(error.to_string()))?;
+        .map_err(|error| match error {
+            arkforge_artifact::staging::StagingError::MemberDisagrees {
+                member,
+                expected_sha256,
+                observed_sha256,
+                expected_bytes,
+                observed_bytes,
+            } => DispatchFailure::BeforeAnyEffect(format!(
+                "staged input {member} is {observed_bytes} bytes hashing to {observed_sha256}; \
+                 the validated plan requires {expected_bytes} bytes hashing to {expected_sha256}"
+            )),
+            other => DispatchFailure::BeforeAnyEffect(other.to_string()),
+        })?;
         if report.members.len() != expected.len() {
             return Err(DispatchFailure::BeforeAnyEffect(format!(
                 "staging cache produced {} inputs, expected {}",
@@ -738,18 +744,11 @@ fn cache_io(error: std::io::Error) -> DispatchFailure {
     DispatchFailure::BeforeAnyEffect(format!("staging cache I/O failed: {error}"))
 }
 
-#[cfg(unix)]
 fn set_cache_permissions(path: &Path, mode: u32) -> Result<(), DispatchFailure> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(cache_io)
 }
 
-#[cfg(not(unix))]
-fn set_cache_permissions(_path: &Path, _mode: u32) -> Result<(), DispatchFailure> {
-    Ok(())
-}
-
-#[cfg(unix)]
 fn ensure_cache_read_only(path: &Path, metadata: &fs::Metadata) -> Result<(), DispatchFailure> {
     use std::os::unix::fs::PermissionsExt;
     if metadata.permissions().mode() & 0o222 != 0 {
@@ -758,11 +757,6 @@ fn ensure_cache_read_only(path: &Path, metadata: &fs::Metadata) -> Result<(), Di
             path.display()
         )));
     }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn ensure_cache_read_only(_path: &Path, _metadata: &fs::Metadata) -> Result<(), DispatchFailure> {
     Ok(())
 }
 
@@ -1460,7 +1454,7 @@ mod tests {
         let imported = store
             .import(archive.as_slice(), archive.len() as u64, None)
             .unwrap();
-        let manifest = dayu200::inspect(archive.as_slice()).unwrap();
+        let manifest = arkforge_artifact::dayu200::inspect(archive.as_slice()).unwrap();
         let mut expected = BTreeMap::new();
         for name in ["uboot.img", "system.img"] {
             let member = manifest.member(name).unwrap();

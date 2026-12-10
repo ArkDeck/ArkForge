@@ -4,57 +4,18 @@
 //! at a typed refusal. That is the point: the refusal must already carry what
 //! the call established before it stopped.
 
-use arkforge_artifact::fixture;
-use std::path::PathBuf;
-use std::process::{Command, Output};
+mod common;
 
-struct TempRuntime {
-    root: PathBuf,
-}
+use common::stdout;
+use std::process::Command;
 
-impl TempRuntime {
-    fn new(name: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("arkforge-cli-flash-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        Self { root }
-    }
-
-    fn firmware(&self) -> String {
-        let input = self.root.join("firmware.tar.gz");
-        std::fs::write(&input, fixture::dayu200_archive()).unwrap();
-        input.to_str().unwrap().to_string()
-    }
-
-    fn json(&self, arguments: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_arkforge"))
-            .arg("--runtime-dir")
-            .arg(&self.root)
-            .arg("--output")
-            .arg("json")
-            // These tests assert what happens with no runtime, so they must say
-            // they do not want one started for them.
-            .arg("--no-auto-start")
-            .args(arguments)
-            .output()
-            .expect("canonical arkforge CLI should start")
-    }
-}
-
-impl Drop for TempRuntime {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).unwrap()
+fn runtime(name: &str) -> common::TempRuntime {
+    common::runtime("flash", name)
 }
 
 #[test]
 fn firmware_must_be_named_and_is_never_taken_positionally() {
-    let runtime = TempRuntime::new("content");
+    let runtime = runtime("content");
 
     let missing = runtime.json(&["flash", "plan"]);
     assert_eq!(missing.status.code(), Some(2), "{missing:?}");
@@ -68,7 +29,7 @@ fn firmware_must_be_named_and_is_never_taken_positionally() {
 
 #[test]
 fn a_plan_refuses_before_importing_anything_when_it_cannot_reach_a_runtime() {
-    let runtime = TempRuntime::new("facts");
+    let runtime = runtime("facts");
     let firmware = runtime.firmware();
 
     // Runtime first, content second (design.md 3.2): a call that cannot reach a
@@ -83,7 +44,7 @@ fn a_plan_refuses_before_importing_anything_when_it_cannot_reach_a_runtime() {
 
 #[test]
 fn exact_and_searching_selectors_are_mutually_exclusive() {
-    let runtime = TempRuntime::new("selectors");
+    let runtime = runtime("selectors");
     let firmware = runtime.firmware();
 
     for pair in [
@@ -153,7 +114,7 @@ fn the_help_contract_publishes_the_composite_shape_and_its_refusal_facts() {
 
 #[test]
 fn the_absorbed_assess_leaf_is_gone_with_no_alias() {
-    let runtime = TempRuntime::new("removed");
+    let runtime = runtime("removed");
     let removed = runtime.json(&[
         "flash",
         "assess",
@@ -172,7 +133,7 @@ fn the_absorbed_assess_leaf_is_gone_with_no_alias() {
 
 #[test]
 fn one_step_run_asks_nobody_when_nobody_can_answer() {
-    let runtime = TempRuntime::new("run");
+    let runtime = runtime("run");
     let firmware = runtime.firmware();
 
     // Neither stdout nor stdin is a terminal here, so every missing decision is

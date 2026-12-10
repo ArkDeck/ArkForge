@@ -41,7 +41,7 @@ other state an implementation MUST refuse to start a dispatch.
 status: normative
 tests: [AF-CONF-STATEMACHINE-001]
 
-Exactly the 29 edges listed in AF-CONF-STATEMACHINE-001 are legal. An
+Exactly the 27 edges listed in AF-CONF-STATEMACHINE-001 are legal. An
 implementation MUST refuse any other `(from, to)` with `ILLEGAL_TRANSITION`
 and MUST NOT assign a state without passing through that check.
 
@@ -54,9 +54,15 @@ From `outcomeUnknown` the only successors are `reconciling` and
 `recoveryAssessable` to `preflight`, `awaitingPermit`, `stepIntentDurable` or
 `dispatching`.
 
-### AF-ENG-006 — reconciling may conclude but may not dispatch
+### AF-ENG-006 — reconciling concludes without dispatching or cycling
 status: normative
 tests: [AF-CONF-STATEMACHINE-003]
+
+From `reconciling` the only successors are the terminal states `succeeded`,
+`confirmedFailed` and `recoveryAssessable`. An inconclusive read-only
+reconciliation concludes in `recoveryAssessable` (leaving the original outcome
+unknown for superseding recovery assessment) rather than cycling back to
+`outcomeUnknown`.
 
 ### AF-ENG-007 — recoveryAssessable is terminal and is not success
 status: normative
@@ -67,9 +73,9 @@ status: normative
 tests: [AF-CONF-STATEMACHINE-005]
 
 `cancelledSafe` is reachable only from `preflight`, `awaitingPermit`,
-`dispatching`, `checkpointed` and `rebindWait`. `stepIntentDurable` MUST NOT claim safety.
-`dispatching → cancelledSafe` is legal only when the implementation can prove
-the work never left its queue (AF-ENG-014).
+`checkpointed` and `rebindWait`. Neither `stepIntentDurable` nor `dispatching`
+may claim `cancelledSafe`: once a step intent is durable, cancellation MUST
+queue until the in-flight step settles at `checkpointed` (AF-ENG-014).
 
 ## Daemon lifecycle (what the reference daemon actually does)
 
@@ -131,11 +137,11 @@ tests: []
 
 `cancelJob` MUST append `cancellationRequested` (durable) and then: if the job
 is `outcomeUnknown`, answer `outcomeUnknown` and change nothing; if terminal,
-answer `alreadyTerminal`; if a dispatch is pending but has not been handed to a
-dispatcher, conclude `cancelledSafe` immediately; if a dispatch or control
-request is in flight (or the state is `stepIntentDurable`/`dispatching`), answer
-`queuedAtSafeBoundary` and conclude `cancelledSafe` after the in-flight step
-reaches `checkpointed`; otherwise (before any permit) conclude `cancelledSafe`.
+answer `alreadyTerminal`; if in `reconciling` or `postflight`, refuse without
+mutating the journal; if a dispatch or control request is pending or in flight
+(or the state is `stepIntentDurable`/`dispatching`), answer
+`queuedAtSafeBoundary` and conclude `cancelledSafe` after the step settles at
+`checkpointed`; otherwise (before any permit) conclude `cancelledSafe`.
 Killing the executing thread is not a cancellation.
 
 ### AF-ENG-015 — conclusion record
@@ -354,20 +360,23 @@ created; otherwise let the permit expire.
 
 ### AF-CRASH-R-004 — outcome unknown
 status: normative
-tests: [AF-CONF-CRASH-006..008]
+tests: [AF-CONF-CRASH-006..008, AF-CONF-CRASH-022, AF-CONF-CRASH-023]
 
-Newest permit is `intentDurable` or `consumingOutcomeUnknown` → whether the
-device was touched is unknown; reconcile, never replay. From the journal alone,
-"about to dispatch" and "dispatched" are indistinguishable, so the engine's
-derivation treats both as unknown.
+Any permit in the job is `intentDurable` or `consumingOutcomeUnknown`, OR any
+`stepCheckpointed` record occurs before its permit's first settling receipt
+(`semanticReceiptRecorded` / `permitConsumed` with a non-empty `receiptDigest`)
+→ whether the device was touched is unknown (or journal ordering is violated);
+reconcile, never replay. An earlier unresolved permit cannot be masked by a
+later accepted or checkpointed permit.
 
 ### AF-CRASH-R-005 — durable receipt with checkpoint missing
 status: normative
 tests: [AF-CONF-CRASH-009, AF-CONF-CRASH-010]
 
-Newest permit has a durable `semanticReceiptRecorded` (whether or not the
-following `permitConsumed` marker was appended) and no `stepCheckpointed`
-names it → the permit is settled and MUST NOT dispatch again, but the job is not
+All earlier permits are settled without ordering violations, and the newest
+permit has a durable `semanticReceiptRecorded` (whether or not the following
+`permitConsumed` marker was appended) with no `stepCheckpointed` strictly after
+it → the permit is settled and MUST NOT dispatch again, but the job is not
 terminal. Replay the receipt only if AF-ENG-017 validates it, classify the job
 `outcomeUnknown`, and use read-only reconcile. A restart MUST NOT synthesize the
 missing checkpoint or infer success from the receipt marker alone.
@@ -376,10 +385,12 @@ missing checkpoint or infer success from the receipt marker alone.
 status: normative
 tests: [AF-CONF-CRASH-011, AF-CONF-CRASH-019]
 
-Newest permit is `consumed` and checkpointed → replay validated receipt events
-to the authority; do not re-execute. In the absence of a durable terminal
-`outcomeClassified`, checkpoint count alone MUST NOT be converted to success:
-the last settled receipt could describe semantic success or confirmed failure.
+All permits are settled without ordering violations and the newest permit is
+`consumed` with a `stepCheckpointed` strictly after its first settling receipt →
+replay validated receipt events to the authority; do not re-execute. In the
+absence of a durable terminal `outcomeClassified`, checkpoint count alone MUST
+NOT be converted to success: the last settled receipt could describe semantic
+success or confirmed failure.
 
 ### AF-CRASH-R-007 — concluded
 status: normative
@@ -389,12 +400,15 @@ The first `outcomeClassified` record whose `outcome` is a terminal state
 concludes the job in that state. A later terminal classification MUST NOT
 rewrite that durable result.
 
-### AF-CRASH-R-008 — the newest permit decides
+### AF-CRASH-R-008 — unresolved permits dominate; else the newest permit decides
 status: normative
-tests: [AF-CONF-CRASH-018, AF-CONF-CRASH-019]
+tests: [AF-CONF-CRASH-018, AF-CONF-CRASH-019, AF-CONF-CRASH-022]
 
-With several permits, the disposition is derived from the permit named by the
-newest record that carries a `permitId`.
+With several permits, any unresolved permit (`intentDurable` or
+`consumingOutcomeUnknown`) forces `outcomeUnknown` regardless of later records.
+Only when every permit is settled (and no checkpoint precedes its receipt) is
+the disposition derived from the permit named by the newest record that carries
+a `permitId`.
 
 ### AF-CRASH-R-009 — other jobs' records are ignored
 status: normative

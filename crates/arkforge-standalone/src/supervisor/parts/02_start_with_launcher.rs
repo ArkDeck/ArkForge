@@ -30,10 +30,14 @@ pub fn start_with_launcher(
         .map_err(|error| internal("start the authority supervisor", error))?;
 
     let deadline = Instant::now() + READY_TIMEOUT;
+    let mut delay_ms = 1u64;
     loop {
         match status(&runtime_dir) {
             Ok(status) => return Ok(status),
-            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+                delay_ms = (delay_ms * 2).min(25);
+            }
             Err(error) => return Err(error),
         }
     }

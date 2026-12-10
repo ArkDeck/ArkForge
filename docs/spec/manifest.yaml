@@ -4,7 +4,7 @@
 # Bump `version` on any normative change; list every file with its status.
 # `external` lists normative files that live outside docs/spec/ for tooling reasons.
 schema: arkforge.spec-manifest/v1
-version: 1.0.0-draft.5
+version: 1.0.0-draft.6
 date: 2026-12-10
 reference_implementation: rust workspace at this commit (not normative)
 precedence: [conformance/v1, model and state-machines and errors, requirements, docs/architecture.md, reference implementation]
@@ -148,11 +148,11 @@ suites:
   - id: permit
     cases: 49
   - id: admission
-    cases: 15
+    cases: 16
   - id: journal
     cases: 13
   - id: crash
-    cases: 21
+    cases: 23
   - id: state-machine
     cases: 5
   - id: action-receipt

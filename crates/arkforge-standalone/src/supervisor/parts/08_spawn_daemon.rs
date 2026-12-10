@@ -122,6 +122,7 @@ pub(super) fn wait_for_daemon(
     daemon: &mut Child,
 ) -> Result<PublicRuntimeInfo, StandaloneError> {
     let deadline = Instant::now() + READY_TIMEOUT;
+    let mut delay_ms = 1u64;
     loop {
         if let Some(exit) = daemon
             .try_wait()
@@ -145,7 +146,8 @@ pub(super) fn wait_for_daemon(
                 true,
             ));
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        delay_ms = (delay_ms * 2).min(25);
     }
 }
 

@@ -234,15 +234,24 @@ impl<'a> Reader<'a> {
         self.depth
     }
 
+    #[inline]
     fn read_varint(&mut self) -> Result<u64, WireError> {
-        let mut value = 0u64;
-        let mut shift = 0u32;
+        let first = *self.input.get(self.position).ok_or(WireError::Truncated)?;
+        self.position += 1;
+        if first < 0x80 {
+            return Ok(first as u64);
+        }
+        let mut value = (first & 0x7f) as u64;
+        let mut shift = 7u32;
         loop {
             if shift >= 64 {
                 return Err(WireError::VarintTooLong);
             }
             let byte = *self.input.get(self.position).ok_or(WireError::Truncated)?;
             self.position += 1;
+            if shift == 63 && byte > 1 {
+                return Err(WireError::VarintTooLong);
+            }
             value |= ((byte & 0x7f) as u64) << shift;
             if byte & 0x80 == 0 {
                 return Ok(value);
@@ -257,7 +266,7 @@ impl<'a> Reader<'a> {
             return Ok(None);
         }
         let key = self.read_varint()?;
-        let field = (key >> 3) as u32;
+        let field = u32::try_from(key >> 3).map_err(|_| WireError::VarintTooLong)?;
         if field == 0 {
             return Err(WireError::FieldZero);
         }
@@ -265,7 +274,8 @@ impl<'a> Reader<'a> {
         let value = match wire_type {
             WireType::Varint => FieldValue::Varint(self.read_varint()?),
             WireType::LengthDelimited => {
-                let length = self.read_varint()? as usize;
+                let length =
+                    usize::try_from(self.read_varint()?).map_err(|_| WireError::LengthOverflow)?;
                 let end = self
                     .position
                     .checked_add(length)
@@ -323,6 +333,220 @@ pub fn decode_enum<T>(
     let narrowed =
         i32::try_from(raw).map_err(|_| WireError::UnknownEnumValue { field, value: raw })?;
     parse(narrowed).ok_or(WireError::UnknownEnumValue { field, value: raw })
+}
+
+/// Generates `ALL`, `wire_value`, `from_wire`, and optional `as_str` on a
+/// fail-closed wire enum.
+#[macro_export]
+macro_rules! wire_enum {
+    (
+        $name:ident {
+            $($variant:ident = $num:literal => $str:literal),+ $(,)?
+        }
+    ) => {
+        impl $name {
+            pub const ALL: [$name; $crate::wire_enum!(@count $($variant)+)] = [
+                $($name::$variant),+
+            ];
+
+            pub fn wire_value(self) -> i32 {
+                match self {
+                    $($name::$variant => $num),+
+                }
+            }
+
+            pub fn from_wire(value: i32) -> Option<Self> {
+                match value {
+                    $($num => Some($name::$variant)),+,
+                    _ => None,
+                }
+            }
+
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $($name::$variant => $str),+
+                }
+            }
+        }
+    };
+    (
+        $name:ident {
+            $($variant:ident = $num:literal),+ $(,)?
+        }
+    ) => {
+        impl $name {
+            pub fn wire_value(self) -> i32 {
+                match self {
+                    $($name::$variant => $num),+
+                }
+            }
+
+            pub fn from_wire(value: i32) -> Option<Self> {
+                match value {
+                    $($num => Some($name::$variant)),+,
+                    _ => None,
+                }
+            }
+        }
+    };
+    (@count $first:ident $($rest:ident)*) => {
+        1usize $(+ $crate::wire_enum!(@one $rest))*
+    };
+    (@one $x:ident) => { 1usize };
+}
+
+/// Generates deterministic protobuf `encode(&self) -> Vec<u8>` and
+/// `decode(input: &[u8]) -> Result<Self, WireError>` for a flat message struct.
+#[macro_export]
+macro_rules! proto_codec {
+    (
+        $name:ident {
+            $($tag:literal : $field:ident => $kind:ident $(($($arg:tt)*))?),+ $(,)?
+        }
+    ) => {
+        impl $name {
+            pub fn encode(&self) -> Vec<u8> {
+                let mut out = Vec::with_capacity(64);
+                $(
+                    $crate::proto_codec!(@enc out, $tag, self.$field, $kind $(($($arg)*))?);
+                )+
+                out
+            }
+
+            pub fn decode(input: &[u8]) -> Result<Self, $crate::wire::WireError> {
+                $(
+                    let mut $field = $crate::proto_codec!(@init $kind $(($($arg)*))?);
+                )+
+                let mut reader = $crate::wire::Reader::new(input);
+                while let Some((field, value)) = reader.next_field()? {
+                    match field {
+                        $(
+                            $tag => {
+                                $crate::proto_codec!(@dec $field, $tag, value, $kind $(($($arg)*))?);
+                            }
+                        )+
+                        _ => {}
+                    }
+                }
+                Ok($name {
+                    $(
+                        $field: $crate::proto_codec!(@fin $name, $tag, $field, $kind $(($($arg)*))?),
+                    )+
+                })
+            }
+        }
+    };
+
+    (@init string) => { String::new() };
+    (@init opt_string) => { None };
+    (@init vec_string) => { Vec::new() };
+    (@init bytes) => { Vec::new() };
+    (@init u32) => { 0u32 };
+    (@init u64) => { 0u64 };
+    (@init bool) => { false };
+    (@init msg($ty:ty)) => { None };
+    (@init req_msg($ty:ty)) => { None };
+    (@init vec_msg($ty:ty)) => { Vec::new() };
+    (@init enum_def($ty:ty, $default:expr)) => { $default };
+    (@init req_enum($ty:ty)) => { None };
+
+    (@enc $out:ident, $tag:literal, $val:expr, string) => {
+        $crate::wire::write_string(&mut $out, $tag, &$val)
+    };
+    (@enc $out:ident, $tag:literal, $val:expr, opt_string) => {
+        if let Some(ref v) = $val {
+            $crate::wire::write_string(&mut $out, $tag, v);
+        }
+    };
+    (@enc $out:ident, $tag:literal, $val:expr, vec_string) => {
+        for v in &$val {
+            $crate::wire::write_string(&mut $out, $tag, v);
+        }
+    };
+    (@enc $out:ident, $tag:literal, $val:expr, bytes) => {
+        $crate::wire::write_bytes(&mut $out, $tag, &$val)
+    };
+    (@enc $out:ident, $tag:literal, $val:expr, u32) => {
+        $crate::wire::write_uint32(&mut $out, $tag, $val)
+    };
+    (@enc $out:ident, $tag:literal, $val:expr, u64) => {
+        $crate::wire::write_uint64(&mut $out, $tag, $val)
+    };
+    (@enc $out:ident, $tag:literal, $val:expr, bool) => {
+        $crate::wire::write_bool(&mut $out, $tag, $val)
+    };
+    (@enc $out:ident, $tag:literal, $val:expr, msg($ty:ty)) => {
+        if let Some(ref v) = $val {
+            $crate::wire::write_message(&mut $out, $tag, &v.encode());
+        }
+    };
+    (@enc $out:ident, $tag:literal, $val:expr, req_msg($ty:ty)) => {
+        $crate::wire::write_message(&mut $out, $tag, &$val.encode())
+    };
+    (@enc $out:ident, $tag:literal, $val:expr, vec_msg($ty:ty)) => {
+        for v in &$val {
+            $crate::wire::write_message(&mut $out, $tag, &v.encode());
+        }
+    };
+    (@enc $out:ident, $tag:literal, $val:expr, enum_def($ty:ty, $default:expr)) => {
+        $crate::wire::write_enum(&mut $out, $tag, $val.wire_value())
+    };
+    (@enc $out:ident, $tag:literal, $val:expr, req_enum($ty:ty)) => {
+        $crate::wire::write_enum(&mut $out, $tag, $val.wire_value())
+    };
+
+    (@dec $dst:ident, $tag:literal, $val:ident, string) => {
+        $dst = $val.as_str($tag)?.to_string()
+    };
+    (@dec $dst:ident, $tag:literal, $val:ident, opt_string) => {
+        $dst = Some($val.as_str($tag)?.to_string())
+    };
+    (@dec $dst:ident, $tag:literal, $val:ident, vec_string) => {
+        $dst.push($val.as_str($tag)?.to_string())
+    };
+    (@dec $dst:ident, $tag:literal, $val:ident, bytes) => {
+        $dst = $val.as_bytes()?.to_vec()
+    };
+    (@dec $dst:ident, $tag:literal, $val:ident, u32) => {
+        $dst = $val.as_u64()? as u32
+    };
+    (@dec $dst:ident, $tag:literal, $val:ident, u64) => {
+        $dst = $val.as_u64()?
+    };
+    (@dec $dst:ident, $tag:literal, $val:ident, bool) => {
+        $dst = $val.as_bool()?
+    };
+    (@dec $dst:ident, $tag:literal, $val:ident, msg($ty:ty)) => {
+        $dst = Some(<$ty>::decode($val.as_bytes()?)?)
+    };
+    (@dec $dst:ident, $tag:literal, $val:ident, req_msg($ty:ty)) => {
+        $dst = Some(<$ty>::decode($val.as_bytes()?)?)
+    };
+    (@dec $dst:ident, $tag:literal, $val:ident, vec_msg($ty:ty)) => {
+        $dst.push(<$ty>::decode($val.as_bytes()?)?)
+    };
+    (@dec $dst:ident, $tag:literal, $val:ident, enum_def($ty:ty, $default:expr)) => {
+        $dst = $crate::wire::decode_enum($tag, &$val, <$ty>::from_wire)?
+    };
+    (@dec $dst:ident, $tag:literal, $val:ident, req_enum($ty:ty)) => {
+        $dst = Some($crate::wire::decode_enum($tag, &$val, <$ty>::from_wire)?)
+    };
+
+    (@fin $name:ident, $tag:literal, $val:ident, req_enum($ty:ty)) => {
+        $val.ok_or($crate::wire::WireError::MissingField {
+            message: stringify!($name),
+            field: $tag,
+        })?
+    };
+    (@fin $name:ident, $tag:literal, $val:ident, req_msg($ty:ty)) => {
+        $val.ok_or($crate::wire::WireError::MissingField {
+            message: stringify!($name),
+            field: $tag,
+        })?
+    };
+    (@fin $name:ident, $tag:literal, $val:ident, $kind:ident $(($($arg:tt)*))?) => {
+        $val
+    };
 }
 
 #[cfg(test)]

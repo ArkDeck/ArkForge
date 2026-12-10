@@ -23,12 +23,14 @@ pub mod recovery;
 pub mod step;
 pub mod superseding;
 
+use arkforge_core::digest::sha256;
 use arkforge_core::ids::OpaqueId;
 use arkforge_core::plan::{FlashPlanEnvelope, PlanError};
 use arkforge_core::projection::StoredProviderPlan;
 use arkforge_core::{PlanId, Sha256Digest};
 use core::fmt;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The states a job moves through (architecture.md 13.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -100,7 +102,7 @@ impl JobState {
             Preflight => matches!(next, AwaitingPermit | CancelledSafe),
             AwaitingPermit => matches!(next, StepIntentDurable | CancelledSafe),
             StepIntentDurable => matches!(next, Dispatching | OutcomeUnknown),
-            Dispatching => matches!(next, ReceiptDurable | CancelledSafe | OutcomeUnknown),
+            Dispatching => matches!(next, ReceiptDurable | OutcomeUnknown),
             ReceiptDurable => matches!(next, Checkpointed | OutcomeUnknown),
             Checkpointed => matches!(
                 next,
@@ -109,7 +111,7 @@ impl JobState {
             RebindWait => matches!(next, Preflight | CancelledSafe | OutcomeUnknown),
             Postflight => matches!(next, Succeeded | ConfirmedFailed),
             OutcomeUnknown => matches!(next, Reconciling | RecoveryAssessable),
-            Reconciling => matches!(next, Succeeded | ConfirmedFailed | OutcomeUnknown),
+            Reconciling => matches!(next, Succeeded | ConfirmedFailed | RecoveryAssessable),
             Succeeded | ConfirmedFailed | CancelledSafe | RecoveryAssessable => false,
         }
     }
@@ -144,11 +146,17 @@ pub trait PlanStorage: std::fmt::Debug + Send {
     fn persist(&self, plan: &StoredPlan, bytes: &[u8]) -> Result<(), EngineError>;
 }
 
+#[derive(Debug)]
+struct StoredPlanEntry {
+    plan: Arc<StoredPlan>,
+    storage_digest: Sha256Digest,
+}
+
 /// Holds verified sealed plans. Production opens durable storage; isolated
 /// mechanics tests may use an in-memory store. Loading data never resumes a job.
 #[derive(Debug, Default)]
 pub struct PlanStore {
-    plans: BTreeMap<String, StoredPlan>,
+    plans: BTreeMap<String, StoredPlanEntry>,
     storage: Option<Box<dyn PlanStorage>>,
 }
 
@@ -163,9 +171,14 @@ impl PlanStore {
     pub fn open(storage: impl PlanStorage + 'static) -> Result<Self, EngineError> {
         let mut plans = BTreeMap::new();
         for plan in storage.load()? {
-            plan_codec::validate(&plan).map_err(EngineError::PlanStorage)?;
+            let bytes = plan_codec::encode(&plan).map_err(EngineError::PlanStorage)?;
+            let storage_digest = sha256(&bytes);
             let id = plan.envelope.plan_id.to_string();
-            if plans.insert(id, plan).is_some() {
+            let entry = StoredPlanEntry {
+                plan: Arc::new(plan),
+                storage_digest,
+            };
+            if plans.insert(id, entry).is_some() {
                 return Err(EngineError::PlanStorage(
                     "duplicate sealed plan identifier".into(),
                 ));
@@ -179,8 +192,9 @@ impl PlanStore {
 
     pub fn insert(&mut self, plan: StoredPlan) -> Result<(), EngineError> {
         let bytes = plan_codec::encode(&plan).map_err(EngineError::PlanStorage)?;
+        let storage_digest = sha256(&bytes);
         if let Some(existing) = self.plans.get(plan.envelope.plan_id.as_str())
-            && plan_codec::encode(existing).map_err(EngineError::PlanStorage)? != bytes
+            && existing.storage_digest != storage_digest
         {
             return Err(EngineError::PlanStorage(
                 "a different sealed plan already owns this identifier".into(),
@@ -189,42 +203,58 @@ impl PlanStore {
         if let Some(storage) = &self.storage {
             storage.persist(&plan, &bytes)?;
         }
-        self.plans
-            .insert(plan.envelope.plan_id.as_str().to_string(), plan);
+        let key = plan.envelope.plan_id.as_str().to_string();
+        self.plans.insert(
+            key,
+            StoredPlanEntry {
+                plan: Arc::new(plan),
+                storage_digest,
+            },
+        );
         Ok(())
     }
 
-    /// Fetches a plan, checking its digest and the caller's expectation.
+    /// Fetches a verified immutable plan, checking the caller's expected digest.
+    ///
+    /// Every plan stored in `PlanStore` was validated and sealed upon `open` or
+    /// `insert` and is held immutably behind `Arc<StoredPlan>`.
     pub fn get(
         &self,
         plan_id: &PlanId,
         expected_digest: Sha256Digest,
     ) -> Result<&StoredPlan, EngineError> {
-        let stored = self
+        let entry = self
             .plans
             .get(plan_id.as_str())
             .ok_or_else(|| EngineError::UnknownPlan(plan_id.to_string()))?;
-
-        let recomputed = stored
-            .envelope
-            .recompute_digest()
-            .map_err(EngineError::Plan)?;
-        if recomputed != stored.envelope.plan_digest {
-            return Err(EngineError::StoreCorruption {
-                plan_id: plan_id.to_string(),
-                stored: stored.envelope.plan_digest,
-                recomputed,
-            });
-        }
-        if stored.envelope.plan_digest != expected_digest {
+        if entry.plan.envelope.plan_digest != expected_digest {
             return Err(EngineError::PlanDigestMismatch {
                 plan_id: plan_id.to_string(),
                 expected: expected_digest,
-                stored: stored.envelope.plan_digest,
+                stored: entry.plan.envelope.plan_digest,
             });
         }
-        plan_codec::validate(stored).map_err(EngineError::PlanStorage)?;
-        Ok(stored)
+        Ok(&entry.plan)
+    }
+
+    /// Returns a cheap shared handle to a verified sealed plan.
+    pub fn get_arc(
+        &self,
+        plan_id: &PlanId,
+        expected_digest: Sha256Digest,
+    ) -> Result<Arc<StoredPlan>, EngineError> {
+        let entry = self
+            .plans
+            .get(plan_id.as_str())
+            .ok_or_else(|| EngineError::UnknownPlan(plan_id.to_string()))?;
+        if entry.plan.envelope.plan_digest != expected_digest {
+            return Err(EngineError::PlanDigestMismatch {
+                plan_id: plan_id.to_string(),
+                expected: expected_digest,
+                stored: entry.plan.envelope.plan_digest,
+            });
+        }
+        Ok(Arc::clone(&entry.plan))
     }
 
     pub fn len(&self) -> usize {
@@ -402,14 +432,12 @@ impl Engine {
         plan_digest: Sha256Digest,
         readiness: &ExecutionReadiness,
     ) -> Result<&StoredPlan, EngineError> {
-        let blockers = {
-            let stored = self.plans.get(plan_id, plan_digest)?;
-            readiness.blockers_for(&stored.envelope)
-        };
+        let stored = self.plans.get(plan_id, plan_digest)?;
+        let blockers = readiness.blockers_for(&stored.envelope);
         if !blockers.is_empty() {
             return Err(EngineError::ExecutionDisabled(blockers));
         }
-        self.plans.get(plan_id, plan_digest)
+        Ok(stored)
     }
 }
 
@@ -539,7 +567,8 @@ mod tests {
     fn reconcile_may_conclude_but_may_not_dispatch() {
         assert!(JobState::Reconciling.may_transition_to(JobState::Succeeded));
         assert!(JobState::Reconciling.may_transition_to(JobState::ConfirmedFailed));
-        assert!(JobState::Reconciling.may_transition_to(JobState::OutcomeUnknown));
+        assert!(JobState::Reconciling.may_transition_to(JobState::RecoveryAssessable));
+        assert!(!JobState::Reconciling.may_transition_to(JobState::OutcomeUnknown));
         assert!(!JobState::Reconciling.may_transition_to(JobState::Dispatching));
     }
 
@@ -562,11 +591,10 @@ mod tests {
     #[test]
     fn cancellation_state_edges_exist_only_at_declared_safe_boundaries() {
         assert!(JobState::AwaitingPermit.may_transition_to(JobState::CancelledSafe));
-        // StepIntentDurable cannot claim safety. Dispatching may transition
-        // only when JobRegistry proves the work never left its queue; an
-        // in-flight action instead reaches ReceiptDurable/Checkpointed first.
+        // Neither StepIntentDurable nor Dispatching may claim CancelledSafe:
+        // once a step intent is durable, cancellation queues to Checkpointed.
         assert!(!JobState::StepIntentDurable.may_transition_to(JobState::CancelledSafe));
-        assert!(JobState::Dispatching.may_transition_to(JobState::CancelledSafe));
+        assert!(!JobState::Dispatching.may_transition_to(JobState::CancelledSafe));
         assert!(JobState::Checkpointed.may_transition_to(JobState::CancelledSafe));
     }
 

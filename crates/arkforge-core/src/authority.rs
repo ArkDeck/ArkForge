@@ -97,21 +97,11 @@ impl AuthoritySupportState {
 
 impl CanonicalCbor for AuthoritySupportState {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("state", CborValue::text(self.as_str())),
-            (
-                "campaign",
-                self.campaign()
-                    .map(CborValue::text)
-                    .unwrap_or(CborValue::Null),
-            ),
-            (
-                "blocker",
-                self.blocker()
-                    .map(CborValue::text)
-                    .unwrap_or(CborValue::Null),
-            ),
-        ])
+        crate::cbor_map! {
+            "state" => self.as_str(),
+            "campaign" => self.campaign(),
+            "blocker" => self.blocker(),
+        }
     }
 }
 
@@ -124,27 +114,18 @@ pub struct AuthoritySupportBinding {
 
 impl CanonicalCbor for AuthoritySupportBinding {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("keyDigest", self.key_digest.to_cbor()),
-            ("state", self.state.to_cbor()),
-        ])
+        crate::cbor_map! { "keyDigest" => self.key_digest, "state" => self.state }
     }
 }
 
 impl CanonicalCbor for AuthorityBindingRef {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("authorityNamespace", self.authority_namespace.to_cbor()),
-            ("bindingId", self.binding_id.to_cbor()),
-            (
-                "bindingRevision",
-                CborValue::Unsigned(self.binding_revision),
-            ),
-            (
-                "stableIdentityDigest",
-                self.stable_identity_digest.to_cbor(),
-            ),
-        ])
+        crate::cbor_map! {
+            "authorityNamespace" => self.authority_namespace,
+            "bindingId" => self.binding_id,
+            "bindingRevision" => self.binding_revision,
+            "stableIdentityDigest" => self.stable_identity_digest,
+        }
     }
 }
 

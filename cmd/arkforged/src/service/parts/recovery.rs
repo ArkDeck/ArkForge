@@ -164,7 +164,7 @@ impl Service {
                         self.jobs
                             .job(&job_id)
                             .map(|job| job.state().as_str().to_string())
-                            .unwrap_or_else(|| "outcomeUnknown".into()),
+                            .unwrap_or_else(|| "recoveryAssessable".into()),
                     )
                 }
             }
@@ -220,7 +220,11 @@ impl Service {
             .is_some_and(|stored| {
                 crate::recovery_assessment::read_only_postflight_tail(job, &stored, now).is_some()
             });
-        let original = if job.state() != arkforge_engine::JobState::OutcomeUnknown {
+        let original = if !matches!(
+            job.state(),
+            arkforge_engine::JobState::OutcomeUnknown
+                | arkforge_engine::JobState::RecoveryAssessable
+        ) {
             SupersedingRecoveryAssessment::Ineligible(RecoveryBlocker::NothingToRecover)
         } else if let Some(context) = &context {
             assess_superseding_recovery(&context.possible, &context.declaration)
@@ -416,7 +420,7 @@ impl Service {
                 &profile.data_impact,
             ),
             declaration: profile.recovery.clone(),
-            contract: stored.envelope.recovery_contract,
+            contract: stored.envelope.recovery_contract.clone(),
         })
     }
 

@@ -123,17 +123,15 @@ pub(super) fn persist_binding(
     stable_identity: &str,
 ) -> Result<(), StandaloneError> {
     let root = runtime_dir.join("authority").join("bindings");
-    std::fs::create_dir_all(&root)
-        .map_err(|error| internal("create the authority binding journal", error))?;
-    protect_path(&root, true)
-        .map_err(|error| internal("protect the authority binding journal", error))?;
+    arkforge_platform::ensure_owner_dir(&root)
+        .map_err(|e| internal("prepare the authority binding journal", e))?;
     let path = root.join(format!("{binding_id}.binding"));
     let record = format!(
         "schema=arkforge.cli-target-binding/v1\nbinding_id={binding_id}\nrevision=1\ndevice={device}\nprofile={profile}\nstable_identity_sha256={stable_identity}\n"
     );
     if path.exists() {
         let existing = std::fs::read_to_string(&path)
-            .map_err(|error| internal("read the durable target binding", error))?;
+            .map_err(|e| internal("read the durable target binding", e))?;
         if existing != record {
             return Err(StandaloneError::new(
                 "TARGET_BINDING_CONFLICT",
@@ -144,83 +142,90 @@ pub(super) fn persist_binding(
         }
         return Ok(());
     }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|error| internal("create the durable target binding", error))?;
-    protect_path(&path, false)
-        .map_err(|error| internal("protect the durable target binding", error))?;
-    file.write_all(record.as_bytes())
-        .and_then(|_| file.sync_all())
-        .map_err(|error| internal("commit the durable target binding", error))
+    arkforge_platform::create_new_owner_only(&path, record.as_bytes())
+        .map_err(|e| internal("commit the durable target binding", e))
 }
 
+#[derive(Default)]
+struct WireStatus {
+    supervisor_pid: u32,
+    daemon_pid: u32,
+    epoch: u64,
+    protocol_major: u32,
+    protocol_minor: u32,
+    daemon_version: String,
+    mechanics_ready: bool,
+    active_jobs: u64,
+    blockers: Vec<String>,
+    authority_support_available: bool,
+    hdc_bound: bool,
+    hdc_sha256: String,
+    hardware_campaign: String,
+}
+
+arkforge_ipc::proto_codec!(WireStatus {
+    1: supervisor_pid => u32,
+    2: daemon_pid => u32,
+    3: epoch => u64,
+    4: protocol_major => u32,
+    5: protocol_minor => u32,
+    6: daemon_version => string,
+    7: mechanics_ready => bool,
+    8: active_jobs => u64,
+    9: blockers => vec_string,
+    10: authority_support_available => bool,
+    11: hdc_bound => bool,
+    12: hdc_sha256 => string,
+    13: hardware_campaign => string,
+});
+
+#[derive(Default)]
+struct WireReply {
+    disposition: u32,
+    code: String,
+    message: String,
+    payload: Vec<u8>,
+    exit_code: u32,
+    retryable: bool,
+    required_acknowledgements: Vec<String>,
+}
+
+arkforge_ipc::proto_codec!(WireReply {
+    1: disposition => u32,
+    2: code => string,
+    3: message => string,
+    4: payload => bytes,
+    5: exit_code => u32,
+    6: retryable => bool,
+    7: required_acknowledgements => vec_string,
+});
+
 pub(super) fn encode_status(status: &DaemonStatus) -> Vec<u8> {
-    let mut out = Vec::new();
-    wire::write_uint32(&mut out, 1, status.supervisor_pid);
-    wire::write_uint32(&mut out, 2, status.daemon_pid);
-    wire::write_uint64(&mut out, 3, status.epoch);
-    wire::write_uint32(&mut out, 4, status.protocol_major);
-    wire::write_uint32(&mut out, 5, status.protocol_minor);
-    wire::write_string(&mut out, 6, &status.daemon_version);
-    wire::write_bool(&mut out, 7, status.mechanics_ready);
-    wire::write_uint64(&mut out, 8, status.active_jobs as u64);
-    for blocker in &status.blockers {
-        wire::write_string(&mut out, 9, blocker);
+    WireStatus {
+        supervisor_pid: status.supervisor_pid,
+        daemon_pid: status.daemon_pid,
+        epoch: status.epoch,
+        protocol_major: status.protocol_major,
+        protocol_minor: status.protocol_minor,
+        daemon_version: status.daemon_version.clone(),
+        mechanics_ready: status.mechanics_ready,
+        active_jobs: status.active_jobs as u64,
+        blockers: status.blockers.clone(),
+        authority_support_available: status.authority_support_available,
+        hdc_bound: status.hdc_bound,
+        hdc_sha256: status.hdc_sha256.clone(),
+        hardware_campaign: status.hardware_campaign.clone(),
     }
-    wire::write_bool(&mut out, 10, status.authority_support_available);
-    wire::write_bool(&mut out, 11, status.hdc_bound);
-    wire::write_string(&mut out, 12, &status.hdc_sha256);
-    wire::write_string(&mut out, 13, &status.hardware_campaign);
-    out
+    .encode()
 }
 
 pub(super) fn decode_status(input: &[u8]) -> Result<DaemonStatus, StandaloneError> {
-    let mut status = DaemonStatus {
-        supervisor_pid: 0,
-        daemon_pid: 0,
-        epoch: 0,
-        protocol_major: 0,
-        protocol_minor: 0,
-        daemon_version: String::new(),
-        mechanics_ready: false,
-        authority_support_available: false,
-        hdc_bound: false,
-        hdc_sha256: String::new(),
-        hardware_campaign: String::new(),
-        active_jobs: 0,
-        blockers: Vec::new(),
-    };
-    let mut reader = wire::Reader::new(input);
-    while let Some((field, value)) = reader
-        .next_field()
-        .map_err(|error| internal("decode supervisor status", error))?
-    {
-        match field {
-            1 => status.supervisor_pid = value.as_u64().map_err(status_decode)? as u32,
-            2 => status.daemon_pid = value.as_u64().map_err(status_decode)? as u32,
-            3 => status.epoch = value.as_u64().map_err(status_decode)?,
-            4 => status.protocol_major = value.as_u64().map_err(status_decode)? as u32,
-            5 => status.protocol_minor = value.as_u64().map_err(status_decode)? as u32,
-            6 => status.daemon_version = value.as_str(6).map_err(status_decode)?.to_string(),
-            7 => status.mechanics_ready = value.as_bool().map_err(status_decode)?,
-            8 => status.active_jobs = value.as_u64().map_err(status_decode)? as usize,
-            9 => status
-                .blockers
-                .push(value.as_str(9).map_err(status_decode)?.to_string()),
-            10 => status.authority_support_available = value.as_bool().map_err(status_decode)?,
-            11 => status.hdc_bound = value.as_bool().map_err(status_decode)?,
-            12 => status.hdc_sha256 = value.as_str(12).map_err(status_decode)?.to_string(),
-            13 => status.hardware_campaign = value.as_str(13).map_err(status_decode)?.to_string(),
-            _ => {}
-        }
-    }
-    if status.supervisor_pid == 0
-        || status.daemon_pid == 0
-        || status.epoch == 0
-        || status.protocol_major == 0
-        || status.daemon_version.is_empty()
+    let w = WireStatus::decode(input).map_err(status_decode)?;
+    if w.supervisor_pid == 0
+        || w.daemon_pid == 0
+        || w.epoch == 0
+        || w.protocol_major == 0
+        || w.daemon_version.is_empty()
     {
         return Err(StandaloneError::new(
             "SUPERVISOR_RESPONSE_INVALID",
@@ -229,7 +234,21 @@ pub(super) fn decode_status(input: &[u8]) -> Result<DaemonStatus, StandaloneErro
             false,
         ));
     }
-    Ok(status)
+    Ok(DaemonStatus {
+        supervisor_pid: w.supervisor_pid,
+        daemon_pid: w.daemon_pid,
+        epoch: w.epoch,
+        protocol_major: w.protocol_major,
+        protocol_minor: w.protocol_minor,
+        daemon_version: w.daemon_version,
+        mechanics_ready: w.mechanics_ready,
+        authority_support_available: w.authority_support_available,
+        hdc_bound: w.hdc_bound,
+        hdc_sha256: w.hdc_sha256,
+        hardware_campaign: w.hardware_campaign,
+        active_jobs: w.active_jobs as usize,
+        blockers: w.blockers,
+    })
 }
 
 pub(super) fn decode_request(input: &[u8]) -> Result<(String, Vec<String>), StandaloneError> {
@@ -238,11 +257,11 @@ pub(super) fn decode_request(input: &[u8]) -> Result<(String, Vec<String>), Stan
     let mut reader = wire::Reader::new(input);
     while let Some((field, value)) = reader
         .next_field()
-        .map_err(|error| internal("decode supervisor request", error))?
+        .map_err(|e| internal("decode supervisor request", e))?
     {
         match field {
-            1 => command = value.as_str(1).map_err(status_decode)?.to_string(),
-            2 => arguments.push(value.as_str(2).map_err(status_decode)?.to_string()),
+            1 => command = value.as_str(1).map_err(status_decode)?.to_owned(),
+            2 => arguments.push(value.as_str(2).map_err(status_decode)?.to_owned()),
             _ => {}
         }
     }
@@ -261,56 +280,35 @@ pub(super) fn write_reply(
     stream: &mut LocalStream,
     result: Result<Vec<u8>, StandaloneError>,
 ) -> Result<(), StandaloneError> {
-    let mut out = Vec::new();
-    match result {
-        Ok(payload) => {
-            wire::write_uint32(&mut out, 1, 1);
-            wire::write_bytes(&mut out, 4, &payload);
-        }
-        Err(error) => {
-            wire::write_uint32(&mut out, 1, 2);
-            wire::write_string(&mut out, 2, &error.code);
-            wire::write_string(&mut out, 3, &error.message);
-            wire::write_uint32(&mut out, 5, error.exit_code as u32);
-            wire::write_bool(&mut out, 6, error.retryable);
-            for token in &error.required_acknowledgements {
-                wire::write_string(&mut out, 7, token);
-            }
-        }
-    }
-    write_frame(stream, &out).map_err(|error| internal("write supervisor response", error))
+    let reply = match result {
+        Ok(payload) => WireReply {
+            disposition: 1,
+            payload,
+            ..WireReply::default()
+        },
+        Err(error) => WireReply {
+            disposition: 2,
+            code: error.code,
+            message: error.message,
+            exit_code: error.exit_code as u32,
+            retryable: error.retryable,
+            required_acknowledgements: error.required_acknowledgements,
+            ..WireReply::default()
+        },
+    };
+    write_frame(stream, &reply.encode()).map_err(|e| internal("write supervisor response", e))
 }
 
 pub(super) fn decode_reply(input: &[u8]) -> Result<Vec<u8>, StandaloneError> {
-    let mut disposition = 0;
-    let mut code = String::new();
-    let mut message = String::new();
-    let mut payload = Vec::new();
-    let mut exit_code = 10;
-    let mut retryable = false;
-    let mut required_acknowledgements = Vec::new();
-    let mut reader = wire::Reader::new(input);
-    while let Some((field, value)) = reader
-        .next_field()
-        .map_err(|error| internal("decode supervisor response", error))?
-    {
-        match field {
-            1 => disposition = value.as_u64().map_err(status_decode)?,
-            2 => code = value.as_str(2).map_err(status_decode)?.to_string(),
-            3 => message = value.as_str(3).map_err(status_decode)?.to_string(),
-            4 => payload = value.as_bytes().map_err(status_decode)?.to_vec(),
-            5 => exit_code = value.as_u64().map_err(status_decode)? as i32,
-            6 => retryable = value.as_bool().map_err(status_decode)?,
-            7 => {
-                required_acknowledgements.push(value.as_str(7).map_err(status_decode)?.to_string())
-            }
-            _ => {}
+    let r = WireReply::decode(input).map_err(status_decode)?;
+    match r.disposition {
+        1 => Ok(r.payload),
+        2 if !r.code.is_empty() => {
+            Err(
+                StandaloneError::new(r.code, r.message, r.exit_code as i32, r.retryable)
+                    .with_required_acknowledgements(r.required_acknowledgements),
+            )
         }
-    }
-    match disposition {
-        1 => Ok(payload),
-        2 if !code.is_empty() => Err(StandaloneError::new(code, message, exit_code, retryable)
-            .with_required_acknowledgements(required_acknowledgements)),
         _ => Err(StandaloneError::new(
             "SUPERVISOR_RESPONSE_INVALID",
             "The authority supervisor returned an incomplete response envelope.",

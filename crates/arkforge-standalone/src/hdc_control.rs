@@ -168,7 +168,7 @@ impl CommandPort for ProcessPort {
                 let _ = child.wait();
                 return Err(ControlFailure::DeadlineExceeded);
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 }
@@ -375,40 +375,14 @@ impl<R: CommandPort> HdcControlPort<R> {
             )?;
             (connect_key, "exact-connect-key")
         };
-        // DAYU200's board support and flashing instructions use the device-side
-        // reboot command. On real RK3568 hardware this reaches the RockUSB
-        // Loader in about four seconds; HDC's generic `target boot loader`
-        // control path takes about seventeen seconds for the same transition.
-        // Keep this a fixed argv template: neither the caller nor the Profile
-        // can inject a shell fragment here.
-        let rebound = loop {
-            if Instant::now() >= deadline {
-                return Err(ControlFailure::NoUniqueLoaderRebind);
-            }
-            let current = observations
-                .list()
-                .map_err(|_| ControlFailure::CurrentObservationMissing)?;
-            let detached = !current
-                .iter()
-                .any(|item| item.observation_id == before.observation_id);
-            // The exact normal USB observation disappearing and the unique
-            // Loader observation appearing on the sealed topology are direct
-            // OS evidence that the physical HDC transport detached. Asking
-            // the HDC server for its stale target table here adds seconds and
-            // is weaker evidence than the USB transition itself.
-            if detached
-                && let Some(rebound) = unique_mode_on_topology(
-                    observations,
-                    &current,
-                    &context.profile_id,
-                    &context.topology_sha256,
-                    "loader",
-                )?
-            {
-                break rebound;
-            }
-            std::thread::sleep(POLL_INTERVAL);
-        };
+        let rebound = await_rebind(
+            observations,
+            context,
+            "loader",
+            Some(before.observation_id.as_str()),
+            ControlFailure::NoUniqueLoaderRebind,
+            deadline,
+        )?;
         self.sessions.insert(request.job_id.clone(), connect_key);
         let mut facts = lineage_facts("Loader", &rebound, context);
         facts.push(KeyValue {
@@ -425,24 +399,14 @@ impl<R: CommandPort> HdcControlPort<R> {
         context: &ControlContext,
         deadline: Instant,
     ) -> Result<(Vec<KeyValue>, Option<DeviceObservationView>), ControlFailure> {
-        let rebound = loop {
-            if Instant::now() >= deadline {
-                return Err(ControlFailure::NoUniqueNormalRebind);
-            }
-            let current = observations
-                .list()
-                .map_err(|_| ControlFailure::CurrentObservationMissing)?;
-            if let Some(rebound) = unique_mode_on_topology(
-                observations,
-                &current,
-                &context.profile_id,
-                &context.topology_sha256,
-                "hdc-normal",
-            )? {
-                break rebound;
-            }
-            std::thread::sleep(POLL_INTERVAL);
-        };
+        let rebound = await_rebind(
+            observations,
+            context,
+            "hdc-normal",
+            None,
+            ControlFailure::NoUniqueNormalRebind,
+            deadline,
+        )?;
         let connect_key =
             self.exact_target(&rebound.serial_sha256, &context.topology_sha256, deadline)?;
         self.sessions.insert(request.job_id.clone(), connect_key);
@@ -468,16 +432,11 @@ impl<R: CommandPort> HdcControlPort<R> {
         if normalized_mode(&current.mode) != "hdc-normal" {
             return Err(ControlFailure::WrongStartingMode);
         }
-        // The exact raw connect key selected before Loader entry stays private
-        // in this process. Reuse it only when its device-facts digest matches
-        // the newly rebound normal observation. This removes a redundant HDC
-        // target-list round trip at the end of every flash without weakening
-        // exact-device binding.
         let connect_key = self
             .sessions
             .get(&request.job_id)
-            .filter(|connect_key| {
-                digest_in_domain(Domain::DeviceSerial, connect_key.as_bytes()).to_hex()
+            .filter(|key| {
+                digest_in_domain(Domain::DeviceSerial, key.as_bytes()).to_hex()
                     == current.serial_sha256
             })
             .cloned()
@@ -489,23 +448,16 @@ impl<R: CommandPort> HdcControlPort<R> {
             .insert(request.job_id.clone(), connect_key.clone());
         'readiness: loop {
             let values = if properties == BUILD_PROPERTIES.as_slice() {
-                loop {
-                    let stdout = self.run_read_command(
-                        &["-t", connect_key.as_str(), "shell", BUILD_PROPERTIES_QUERY],
-                        deadline,
-                    )?;
-                    match parse_property_lines(&stdout, properties) {
-                        Err(ControlFailure::PropertyEmpty) if Instant::now() < deadline => {
-                            std::thread::sleep(POLL_INTERVAL);
-                        }
-                        result => break result?,
-                    }
-                }
+                self.poll_non_empty(
+                    &["-t", connect_key.as_str(), "shell", BUILD_PROPERTIES_QUERY],
+                    deadline,
+                    |stdout| parse_property_lines(stdout, properties),
+                )?
             } else {
-                let mut values = Vec::with_capacity(properties.len());
-                for property in properties {
-                    let value = loop {
-                        let stdout = self.run_read_command(
+                properties
+                    .iter()
+                    .map(|property| {
+                        self.poll_non_empty(
                             &[
                                 "-t",
                                 connect_key.as_str(),
@@ -515,17 +467,10 @@ impl<R: CommandPort> HdcControlPort<R> {
                                 property,
                             ],
                             deadline,
-                        )?;
-                        match parse_property(&stdout, property) {
-                            Err(ControlFailure::PropertyEmpty) if Instant::now() < deadline => {
-                                std::thread::sleep(POLL_INTERVAL);
-                            }
-                            result => break result?,
-                        }
-                    };
-                    values.push(value);
-                }
-                values
+                            |stdout| parse_property(stdout, property),
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
             };
             let mut facts = Vec::with_capacity(properties.len());
             for (property, value) in properties.iter().zip(values) {
@@ -536,10 +481,6 @@ impl<R: CommandPort> HdcControlPort<R> {
                     .map(|fact| fact.value.as_str())
                     && value != expected
                 {
-                    // A freshly reconnected HDC channel can answer before the
-                    // boot property service is ready. Keep this same admitted,
-                    // read-only request inside its original deadline; equality
-                    // with every sealed expected fact is still required.
                     if Instant::now() < deadline {
                         std::thread::sleep(POLL_INTERVAL);
                         if Instant::now() < deadline {
@@ -549,11 +490,28 @@ impl<R: CommandPort> HdcControlPort<R> {
                     return Err(ControlFailure::PropertyMismatch);
                 }
                 facts.push(KeyValue {
-                    key: (*property).to_string(),
+                    key: (*property).to_owned(),
                     value,
                 });
             }
             return Ok((facts, None));
+        }
+    }
+
+    fn poll_non_empty<T>(
+        &mut self,
+        args: &[&str],
+        deadline: Instant,
+        parse: impl Fn(&[u8]) -> Result<T, ControlFailure>,
+    ) -> Result<T, ControlFailure> {
+        loop {
+            let stdout = self.run_read_command(args, deadline)?;
+            match parse(&stdout) {
+                Err(ControlFailure::PropertyEmpty) if Instant::now() < deadline => {
+                    std::thread::sleep(POLL_INTERVAL);
+                }
+                result => return result,
+            }
         }
     }
 
@@ -808,6 +766,38 @@ fn refused_receipt(
         facts: Vec::new(),
         evidence_sha256: Vec::new(),
         failure_reason: reason.to_string(),
+    }
+}
+
+fn await_rebind<O: ObservationPort>(
+    observations: &mut O,
+    context: &ControlContext,
+    target_mode: &str,
+    must_detach_id: Option<&str>,
+    timeout_error: ControlFailure,
+    deadline: Instant,
+) -> Result<DeviceObservationView, ControlFailure> {
+    loop {
+        if Instant::now() >= deadline {
+            return Err(timeout_error);
+        }
+        let current = observations
+            .list()
+            .map_err(|_| ControlFailure::CurrentObservationMissing)?;
+        let detached =
+            must_detach_id.is_none_or(|id| !current.iter().any(|o| o.observation_id == id));
+        if detached
+            && let Some(rebound) = unique_mode_on_topology(
+                observations,
+                &current,
+                &context.profile_id,
+                &context.topology_sha256,
+                target_mode,
+            )?
+        {
+            return Ok(rebound);
+        }
+        std::thread::sleep(POLL_INTERVAL);
     }
 }
 

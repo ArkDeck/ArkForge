@@ -183,11 +183,13 @@ fn run(arguments: &[String]) -> Result<(), String> {
          (TEST_UNIT_READY/READ_LBA/GPT/WRITE_LBA/DEVICE_RESET); \
          arkforged-build-sha256={backend_digest}"
     );
+    let wake = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
     let dispatch_handle = Some(spawn_dispatcher(
         arkforged::dispatch::NativeRockUsbPort::new(),
         runtime_dir.join("store"),
         runtime_dir.join("work"),
         Arc::clone(&service),
+        Arc::clone(&wake),
     ));
 
     {
@@ -208,10 +210,11 @@ fn run(arguments: &[String]) -> Result<(), String> {
     }
 
     let public_service = Arc::clone(&service);
+    let public_wake = Arc::clone(&wake);
     let handle = std::thread::spawn(move || {
-        serve(public, SessionKind::Public, public_service);
+        serve(public, SessionKind::Public, public_service, public_wake);
     });
-    serve(controller, SessionKind::Controller, service);
+    serve(controller, SessionKind::Controller, service, wake);
     let _ = handle.join();
     drop(dispatch_handle);
     Ok(())
@@ -231,6 +234,7 @@ fn spawn_dispatcher<P>(
     store_root: PathBuf,
     work_root: PathBuf,
     dispatch_service: Arc<Mutex<Service>>,
+    wake: Arc<(Mutex<bool>, std::sync::Condvar)>,
 ) -> std::thread::JoinHandle<()>
 where
     P: arkforge_provider::rockchip_execute::RockUsbPort + Send + 'static,
@@ -283,10 +287,19 @@ where
                 continue;
             }
             let Some(work) = work else {
-                // Native IOKit discovery has no subprocess cost. A short
-                // sweep keeps permit hand-offs and USB mode rebinds off the
-                // critical path while still yielding the dispatcher thread.
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                // Event-driven wake on controller activity with a 20ms ceiling
+                // for USB rebind/deadline sweeps.
+                let (lock, cvar) = &*wake;
+                if let Ok(mut pending) = lock.lock() {
+                    if !*pending {
+                        let (mut g, _) = cvar
+                            .wait_timeout(pending, std::time::Duration::from_millis(20))
+                            .unwrap_or_else(|e| e.into_inner());
+                        *g = false;
+                    } else {
+                        *pending = false;
+                    }
+                }
                 continue;
             };
             let outcome = dispatcher.run(&work);
@@ -304,7 +317,12 @@ fn bind(endpoint: &LocalEndpoint) -> Result<LocalListener, String> {
     LocalListener::bind(endpoint).map_err(|error| format!("{}: {error}", endpoint.display()))
 }
 
-fn serve(mut listener: LocalListener, kind: SessionKind, service: Arc<Mutex<Service>>) {
+fn serve(
+    mut listener: LocalListener,
+    kind: SessionKind,
+    service: Arc<Mutex<Service>>,
+    wake: Arc<(Mutex<bool>, std::sync::Condvar)>,
+) {
     loop {
         let stream = match listener.accept() {
             Ok(stream) => stream,
@@ -314,8 +332,9 @@ fn serve(mut listener: LocalListener, kind: SessionKind, service: Arc<Mutex<Serv
             }
         };
         let service = Arc::clone(&service);
+        let wake = Arc::clone(&wake);
         std::thread::spawn(move || {
-            if let Err(error) = handle_connection(stream, kind, service) {
+            if let Err(error) = handle_connection(stream, kind, service, wake) {
                 eprintln!("arkforged: {kind:?} connection ended: {error}");
             }
         });
@@ -326,6 +345,7 @@ fn handle_connection(
     stream: LocalStream,
     kind: SessionKind,
     service: Arc<Mutex<Service>>,
+    wake: Arc<(Mutex<bool>, std::sync::Condvar)>,
 ) -> Result<(), String> {
     let mut reader = stream.try_clone().map_err(|error| error.to_string())?;
     let mut writer = stream;
@@ -411,6 +431,13 @@ fn handle_connection(
             let mut guard = service.lock().map_err(|_| "service lock poisoned")?;
             guard.handle(kind, &request, None)
         };
+        if kind == SessionKind::Controller {
+            let (lock, cvar) = &*wake;
+            if let Ok(mut pending) = lock.lock() {
+                *pending = true;
+                cvar.notify_one();
+            }
+        }
         write_frame(&mut writer, &response.encode()).map_err(|error| error.to_string())?;
     }
     Ok(())

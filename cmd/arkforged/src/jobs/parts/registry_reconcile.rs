@@ -15,6 +15,7 @@ impl JobRegistry {
         if job.state != JobState::OutcomeUnknown {
             return Err(JobError::ReconcileNotAvailable(job.state));
         }
+        let event_sequence = job.last_sequence() + 1;
         let digest = job.journal.append(
             JournalRecordKind::PossibleEffectSetRecorded,
             now_epoch_ms,
@@ -29,6 +30,7 @@ impl JobRegistry {
                 (id("completeness")?, completeness.to_string()),
                 (id("effectCount")?, effect_count.to_string()),
                 (id("readOnly")?, "true".into()),
+                (id("eventSequence")?, event_sequence.to_string()),
             ],
         )?;
         job.move_to(JobState::Reconciling)?;
@@ -108,7 +110,7 @@ impl JobRegistry {
                 ),
             ),
             ReconcileVerdict::StillUnknown { reason } => {
-                ("stillUnknown", JobState::OutcomeUnknown, reason.clone())
+                ("stillUnknown", JobState::RecoveryAssessable, reason.clone())
             }
         };
         job.journal.append(
@@ -128,7 +130,7 @@ impl JobRegistry {
         let outcome = match next_state {
             JobState::Succeeded => "succeeded",
             JobState::ConfirmedFailed => "confirmedFailed",
-            JobState::OutcomeUnknown => "outcomeUnknown",
+            JobState::RecoveryAssessable => "recoveryAssessable",
             _ => unreachable!("reconcile reducer only emits conclusion states"),
         };
         let outcome_digest = job.journal.append(
@@ -150,7 +152,7 @@ impl JobRegistry {
             JobState::ConfirmedFailed => Some(JobStop::ConfirmedFailure {
                 reason: reason.clone(),
             }),
-            JobState::OutcomeUnknown => Some(JobStop::ReconcileStillUnknown {
+            JobState::RecoveryAssessable => Some(JobStop::ReconcileStillUnknown {
                 reason: reason.clone(),
             }),
             _ => unreachable!("reconcile reducer only emits conclusion states"),

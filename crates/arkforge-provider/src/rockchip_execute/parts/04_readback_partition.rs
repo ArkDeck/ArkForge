@@ -69,8 +69,10 @@ pub(super) fn readback_partition(
     let bytes = read_sectors(port, scratch, begin_sector, sectors, partition)?;
     let read = &bytes[..(range.length as usize).min(bytes.len())];
 
-    let verification = classify_readback(
+    let observed_digest = sha256(read);
+    let verification = classify_readback_with_digest(
         read,
+        observed_digest,
         range,
         expected,
         max_strength,
@@ -93,7 +95,7 @@ pub(super) fn readback_partition(
         record,
         ActionDisposition::SemanticSuccess,
         outcome_facts,
-        sha256(read),
+        observed_digest,
         Some(verification),
     ))
 }
@@ -104,8 +106,32 @@ pub(super) fn readback_partition(
 /// classified *before* any hash comparison, and outside a windowed read face it
 /// is a skip rather than a failure. Every "the write did not land" verdict of
 /// 2026-08-04 came from hashing filler that the read face had invented.
+#[allow(dead_code)]
 pub(super) fn classify_readback(
     read: &[u8],
+    range: ByteRange,
+    expected: Sha256Digest,
+    max_strength: VerificationStrength,
+    filler: Option<u8>,
+    domain: &MeasuredReadDomain,
+    start_demonstrated_readable: bool,
+) -> VerificationOutcome {
+    classify_readback_with_digest(
+        read,
+        sha256(read),
+        range,
+        expected,
+        max_strength,
+        filler,
+        domain,
+        start_demonstrated_readable,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_readback_with_digest(
+    read: &[u8],
+    observed: Sha256Digest,
     range: ByteRange,
     expected: Sha256Digest,
     max_strength: VerificationStrength,
@@ -151,7 +177,7 @@ pub(super) fn classify_readback(
         };
     }
 
-    if sha256(read) == expected {
+    if observed == expected {
         VerificationOutcome::Verified {
             strength: max_strength,
             range,
@@ -167,7 +193,15 @@ pub(super) fn classify_readback(
 /// The single byte a buffer consists of, if it consists of one.
 pub(super) fn uniform_byte(bytes: &[u8]) -> Option<u8> {
     let first = *bytes.first()?;
-    bytes.iter().all(|byte| *byte == first).then_some(first)
+    let word = u64::from_ne_bytes([first; 8]);
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    if chunks
+        .iter()
+        .any(|&chunk| u64::from_ne_bytes(chunk) != word)
+    {
+        return None;
+    }
+    remainder.iter().all(|&byte| byte == first).then_some(first)
 }
 
 pub(super) fn read_sectors(

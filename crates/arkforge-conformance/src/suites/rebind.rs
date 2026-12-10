@@ -59,75 +59,39 @@ fn observation(obs: &Obs) -> DeviceObservation {
 }
 
 fn obs_json(obs: &Obs) -> Json {
-    Json::object(vec![
-        ("observationId", Json::str(obs.id)),
-        ("observedAtEpochMs", Json::Unsigned(obs.at)),
-        ("mode", Json::str(obs.mode)),
-        (
-            "topologyDigest",
-            Json::str(format!("sha256(\"{}\")", obs.topology)),
-        ),
-        (
-            "descriptorDigest",
-            Json::str(format!("sha256(\"{}\")", obs.descriptor)),
-        ),
-        (
-            "serialEvidence",
-            match obs.serial {
-                Some(serial) => Json::object(vec![
-                    ("kind", Json::str("descriptor")),
-                    ("digest", Json::str(format!("sha256(\"{serial}\")"))),
-                ]),
-                None => Json::object(vec![("kind", Json::str("absent"))]),
-            },
-        ),
-        ("identityStrength", Json::str(obs.strength.as_str())),
-        ("malformedDescriptor", Json::Bool(obs.malformed)),
-    ])
+    crate::jobj! {"observationId" => obs.id, "observedAtEpochMs" => Json::Unsigned(obs.at), "mode" => obs.mode, "topologyDigest" => format!("sha256(\"{}\")", obs.topology), "descriptorDigest" => format!("sha256(\"{}\")", obs.descriptor), "serialEvidence" => match obs.serial {
+        Some(serial) => crate::jobj!{"kind" => "descriptor", "digest" => format!("sha256(\"{serial}\")")},
+        None => crate::jobj!{"kind" => "absent"},
+    }, "identityStrength" => obs.strength.as_str(), "malformedDescriptor" => obs.malformed}
 }
 
 fn outcome_json(outcome: &RebindOutcome) -> Json {
     match outcome {
-        RebindOutcome::Settled(observation) => Json::object(vec![
-            ("outcome", Json::str("settled")),
-            (
-                "observationId",
-                Json::str(observation.observation_id.as_str()),
-            ),
-        ]),
-        RebindOutcome::NoCandidate => Json::object(vec![("outcome", Json::str("noCandidate"))]),
-        RebindOutcome::Ambiguous { count } => Json::object(vec![
-            ("outcome", Json::str("ambiguous")),
-            ("count", Json::Unsigned(*count as u64)),
-        ]),
-        RebindOutcome::IdentityWeakened { before, after } => Json::object(vec![
-            ("outcome", Json::str("identityWeakened")),
-            ("before", Json::str(before.as_str())),
-            ("after", Json::str(after.as_str())),
-        ]),
-        RebindOutcome::SerialChanged => Json::object(vec![("outcome", Json::str("serialChanged"))]),
-        RebindOutcome::TopologyChanged => {
-            Json::object(vec![("outcome", Json::str("topologyChanged"))])
+        RebindOutcome::Settled(observation) => {
+            crate::jobj! {"outcome" => "settled", "observationId" => observation.observation_id.as_str()}
         }
-        RebindOutcome::ExpectedModeNotReached { observed } => Json::object(vec![
-            ("outcome", Json::str("expectedModeNotReached")),
-            (
-                "observed",
-                match observed {
-                    Some(mode) => Json::str(mode.as_str()),
-                    None => Json::Null,
-                },
-            ),
-        ]),
+        RebindOutcome::NoCandidate => crate::jobj! {"outcome" => "noCandidate"},
+        RebindOutcome::Ambiguous { count } => {
+            crate::jobj! {"outcome" => "ambiguous", "count" => *count as u64}
+        }
+        RebindOutcome::IdentityWeakened { before, after } => {
+            crate::jobj! {"outcome" => "identityWeakened", "before" => before.as_str(), "after" => after.as_str()}
+        }
+        RebindOutcome::SerialChanged => crate::jobj! {"outcome" => "serialChanged"},
+        RebindOutcome::TopologyChanged => {
+            crate::jobj! {"outcome" => "topologyChanged"}
+        }
+        RebindOutcome::ExpectedModeNotReached { observed } => {
+            crate::jobj! {"outcome" => "expectedModeNotReached", "observed" => match observed {
+                Some(mode) => Json::str(mode.as_str()),
+                None => Json::Null,
+            }}
+        }
         RebindOutcome::ToleranceWindowExhausted {
             transient_observations,
-        } => Json::object(vec![
-            ("outcome", Json::str("toleranceWindowExhausted")),
-            (
-                "transientObservations",
-                Json::Unsigned(*transient_observations as u64),
-            ),
-        ]),
+        } => {
+            crate::jobj! {"outcome" => "toleranceWindowExhausted", "transientObservations" => *transient_observations as u64}
+        }
     }
 }
 
@@ -489,44 +453,13 @@ pub fn populate(tree: &mut Tree) {
                               observations in the order they were made. The tolerance \
                               window is measured from the first observation's timestamp."
                     .to_string(),
-                input: Json::object(vec![
-                    (
-                        "expectation",
-                        Json::object(vec![
-                            ("fromMode", Json::str("hdc-normal")),
-                            ("toMode", Json::str("rockusb-loader")),
-                            (
-                                "toModeAliases",
-                                Json::strs(scenario.aliases.iter().copied()),
-                            ),
-                            (
-                                "serialPolicy",
-                                Json::str(match scenario.serial_policy {
+                input: crate::jobj!{"expectation" => crate::jobj!{"fromMode" => "hdc-normal", "toMode" => "rockusb-loader", "toModeAliases" => Json::strs(scenario.aliases.iter().copied()), "serialPolicy" => match scenario.serial_policy {
                                     SerialPolicy::MustMatch => "must-match",
                                     SerialPolicy::MayChange => "may-change",
-                                }),
-                            ),
-                            (
-                                "topologyPolicy",
-                                Json::str(match scenario.topology_policy {
+                                }, "topologyPolicy" => match scenario.topology_policy {
                                     TopologyPolicy::MustMatch => "must-match",
                                     TopologyPolicy::MayChange => "may-change",
-                                }),
-                            ),
-                            ("identityStrengthFloor", Json::str(scenario.floor.as_str())),
-                            ("toleranceWindowMs", Json::Unsigned(scenario.window_ms)),
-                            (
-                                "tolerateTransientMalformed",
-                                Json::Bool(scenario.tolerate_malformed),
-                            ),
-                        ]),
-                    ),
-                    ("previous", obs_json(&scenario.previous)),
-                    (
-                        "observations",
-                        Json::Array(scenario.observations.iter().map(obs_json).collect()),
-                    ),
-                ]),
+                                }, "identityStrengthFloor" => scenario.floor.as_str(), "toleranceWindowMs" => Json::Unsigned(scenario.window_ms), "tolerateTransientMalformed" => scenario.tolerate_malformed}, "previous" => obs_json(&scenario.previous), "observations" => Json::Array(scenario.observations.iter().map(obs_json).collect())},
                 expected: outcome_json(&outcome),
             },
             Vec::new(),

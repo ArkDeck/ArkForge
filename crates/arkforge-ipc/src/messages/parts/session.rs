@@ -1,4 +1,5 @@
 use super::*;
+use crate::proto_codec;
 
 /// The handshake a peer opens with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8,40 +9,11 @@ pub struct Hello {
     pub session_kind: SessionKind,
 }
 
-impl Hello {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_uint32(&mut out, 1, self.protocol_major);
-        wire::write_uint32(&mut out, 2, self.protocol_minor);
-        wire::write_enum(&mut out, 3, self.session_kind.wire_value());
-        out
-    }
-
-    pub fn decode(input: &[u8]) -> Result<Self, WireError> {
-        let mut major = 0u32;
-        let mut minor = 0u32;
-        let mut session_kind = None;
-        let mut reader = Reader::new(input);
-        while let Some((field, value)) = reader.next_field()? {
-            match field {
-                1 => major = value.as_u64()? as u32,
-                2 => minor = value.as_u64()? as u32,
-                3 => session_kind = Some(decode_enum(3, &value, SessionKind::from_wire)?),
-                _ => {}
-            }
-        }
-        Ok(Hello {
-            protocol_major: major,
-            protocol_minor: minor,
-            // Absent means the zero value SESSION_KIND_UNSPECIFIED, which is
-            // not a session this daemon serves.
-            session_kind: session_kind.ok_or(WireError::MissingField {
-                message: "Hello",
-                field: 3,
-            })?,
-        })
-    }
-}
+proto_codec!(Hello {
+    1: protocol_major => u32,
+    2: protocol_minor => u32,
+    3: session_kind => req_enum(SessionKind),
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelloAck {
@@ -50,69 +22,23 @@ pub struct HelloAck {
     pub session_kind: SessionKind,
     pub daemon_version: String,
     pub refusal: Option<String>,
-    /// Whether this daemon could execute any plan at all. Standing facts,
-    /// established at startup and unchangeable by a request, which is why they
-    /// belong on the handshake rather than behind a call.
     pub execution_ready: bool,
-    /// Stable codes for what is missing. Empty exactly when ready.
     pub execution_blockers: Vec<String>,
-    /// The bound tool's identity; empty when none is bound.
-    ///
-    /// Byte equality is not a promise the tool runs: a quarantined executable
-    /// with the right digest hangs in dyld (AD-015), and nothing here shows it.
     pub toolchain_id: String,
     pub toolchain_sha256: String,
 }
 
-impl HelloAck {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_uint32(&mut out, 1, self.protocol_major);
-        wire::write_uint32(&mut out, 2, self.protocol_minor);
-        wire::write_enum(&mut out, 3, self.session_kind.wire_value());
-        wire::write_string(&mut out, 4, &self.daemon_version);
-        if let Some(refusal) = &self.refusal {
-            wire::write_string(&mut out, 5, refusal);
-        }
-        wire::write_bool(&mut out, 6, self.execution_ready);
-        for blocker in &self.execution_blockers {
-            wire::write_string(&mut out, 7, blocker);
-        }
-        wire::write_string(&mut out, 8, &self.toolchain_id);
-        wire::write_string(&mut out, 9, &self.toolchain_sha256);
-        out
-    }
-
-    pub fn decode(input: &[u8]) -> Result<Self, WireError> {
-        let mut ack = HelloAck {
-            protocol_major: 0,
-            protocol_minor: 0,
-            session_kind: SessionKind::Public,
-            daemon_version: String::new(),
-            refusal: None,
-            execution_ready: false,
-            execution_blockers: Vec::new(),
-            toolchain_id: String::new(),
-            toolchain_sha256: String::new(),
-        };
-        let mut reader = Reader::new(input);
-        while let Some((field, value)) = reader.next_field()? {
-            match field {
-                1 => ack.protocol_major = value.as_u64()? as u32,
-                2 => ack.protocol_minor = value.as_u64()? as u32,
-                3 => ack.session_kind = decode_enum(3, &value, SessionKind::from_wire)?,
-                4 => ack.daemon_version = value.as_str(4)?.to_string(),
-                5 => ack.refusal = Some(value.as_str(5)?.to_string()),
-                6 => ack.execution_ready = value.as_bool()?,
-                7 => ack.execution_blockers.push(value.as_str(7)?.to_string()),
-                8 => ack.toolchain_id = value.as_str(8)?.to_string(),
-                9 => ack.toolchain_sha256 = value.as_str(9)?.to_string(),
-                _ => {}
-            }
-        }
-        Ok(ack)
-    }
-}
+proto_codec!(HelloAck {
+    1: protocol_major => u32,
+    2: protocol_minor => u32,
+    3: session_kind => enum_def(SessionKind, SessionKind::Public),
+    4: daemon_version => string,
+    5: refusal => opt_string,
+    6: execution_ready => bool,
+    7: execution_blockers => vec_string,
+    8: toolchain_id => string,
+    9: toolchain_sha256 => string,
+});
 
 /// A request envelope. The payload stays opaque so one framing serves all APIs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,38 +48,11 @@ pub struct Request {
     pub payload: Vec<u8>,
 }
 
-impl Request {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_string(&mut out, 1, &self.request_id);
-        wire::write_enum(&mut out, 2, self.api.wire_value());
-        wire::write_bytes(&mut out, 3, &self.payload);
-        out
-    }
-
-    pub fn decode(input: &[u8]) -> Result<Self, WireError> {
-        let mut request_id = String::new();
-        let mut api = None;
-        let mut payload = Vec::new();
-        let mut reader = Reader::new(input);
-        while let Some((field, value)) = reader.next_field()? {
-            match field {
-                1 => request_id = value.as_str(1)?.to_string(),
-                2 => api = Some(decode_enum(2, &value, Api::from_wire)?),
-                3 => payload = value.as_bytes()?.to_vec(),
-                _ => {}
-            }
-        }
-        Ok(Request {
-            request_id,
-            api: api.ok_or(WireError::MissingField {
-                message: "Request",
-                field: 2,
-            })?,
-            payload,
-        })
-    }
-}
+proto_codec!(Request {
+    1: request_id => string,
+    2: api => req_enum(Api),
+    3: payload => bytes,
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
@@ -165,53 +64,14 @@ pub struct Response {
     pub stream_end: bool,
 }
 
-impl Response {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_string(&mut out, 1, &self.request_id);
-        wire::write_enum(&mut out, 2, self.api.wire_value());
-        wire::write_enum(&mut out, 3, self.status.wire_value());
-        wire::write_bytes(&mut out, 4, &self.payload);
-        wire::write_uint64(&mut out, 5, self.stream_sequence);
-        wire::write_bool(&mut out, 6, self.stream_end);
-        out
-    }
-
-    pub fn decode(input: &[u8]) -> Result<Self, WireError> {
-        let mut request_id = String::new();
-        let mut api = None;
-        let mut status = None;
-        let mut payload = Vec::new();
-        let mut stream_sequence = 0u64;
-        let mut stream_end = false;
-        let mut reader = Reader::new(input);
-        while let Some((field, value)) = reader.next_field()? {
-            match field {
-                1 => request_id = value.as_str(1)?.to_string(),
-                2 => api = Some(decode_enum(2, &value, Api::from_wire)?),
-                3 => status = Some(decode_enum(3, &value, Status::from_wire)?),
-                4 => payload = value.as_bytes()?.to_vec(),
-                5 => stream_sequence = value.as_u64()?,
-                6 => stream_end = value.as_bool()?,
-                _ => {}
-            }
-        }
-        Ok(Response {
-            request_id,
-            api: api.ok_or(WireError::MissingField {
-                message: "Response",
-                field: 2,
-            })?,
-            status: status.ok_or(WireError::MissingField {
-                message: "Response",
-                field: 3,
-            })?,
-            payload,
-            stream_sequence,
-            stream_end,
-        })
-    }
-}
+proto_codec!(Response {
+    1: request_id => string,
+    2: api => req_enum(Api),
+    3: status => req_enum(Status),
+    4: payload => bytes,
+    5: stream_sequence => u64,
+    6: stream_end => bool,
+});
 
 /// A typed error body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,30 +80,10 @@ pub struct ErrorBody {
     pub message: String,
 }
 
-impl ErrorBody {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_string(&mut out, 1, &self.code);
-        wire::write_string(&mut out, 2, &self.message);
-        out
-    }
-
-    pub fn decode(input: &[u8]) -> Result<Self, WireError> {
-        let mut body = ErrorBody {
-            code: String::new(),
-            message: String::new(),
-        };
-        let mut reader = Reader::new(input);
-        while let Some((field, value)) = reader.next_field()? {
-            match field {
-                1 => body.code = value.as_str(1)?.to_string(),
-                2 => body.message = value.as_str(2)?.to_string(),
-                _ => {}
-            }
-        }
-        Ok(body)
-    }
-}
+proto_codec!(ErrorBody {
+    1: code => string,
+    2: message => string,
+});
 
 /// A `key: value` pair, used for facts, unknowns and impacts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,30 +92,10 @@ pub struct KeyValue {
     pub value: String,
 }
 
-impl KeyValue {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_string(&mut out, 1, &self.key);
-        wire::write_string(&mut out, 2, &self.value);
-        out
-    }
-
-    pub fn decode(input: &[u8]) -> Result<Self, WireError> {
-        let mut pair = KeyValue {
-            key: String::new(),
-            value: String::new(),
-        };
-        let mut reader = Reader::new(input);
-        while let Some((field, value)) = reader.next_field()? {
-            match field {
-                1 => pair.key = value.as_str(1)?.to_string(),
-                2 => pair.value = value.as_str(2)?.to_string(),
-                _ => {}
-            }
-        }
-        Ok(pair)
-    }
-}
+proto_codec!(KeyValue {
+    1: key => string,
+    2: value => string,
+});
 
 /// The existing controller-only import header. Content follows in frames,
 /// terminated by an empty frame; a caller's path is never sent to the daemon.
@@ -285,14 +105,10 @@ pub struct ImportArtifactRequest {
     pub expected_sha256: String,
 }
 
-impl ImportArtifactRequest {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_uint64(&mut out, 1, self.expected_size_bytes);
-        wire::write_string(&mut out, 2, &self.expected_sha256);
-        out
-    }
-}
+proto_codec!(ImportArtifactRequest {
+    1: expected_size_bytes => u64,
+    2: expected_sha256 => string,
+});
 
 /// The content-addressed object returned by `importArtifact`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -303,22 +119,12 @@ pub struct ImportArtifactResponse {
     pub deduplicated: bool,
 }
 
-impl ImportArtifactResponse {
-    pub fn decode(input: &[u8]) -> Result<Self, WireError> {
-        let mut response = Self::default();
-        let mut reader = Reader::new(input);
-        while let Some((field, value)) = reader.next_field()? {
-            match field {
-                1 => response.artifact_id = value.as_str(1)?.to_string(),
-                2 => response.sha256 = value.as_str(2)?.to_string(),
-                3 => response.size_bytes = value.as_u64()?,
-                4 => response.deduplicated = value.as_bool()?,
-                _ => {}
-            }
-        }
-        Ok(response)
-    }
-}
+proto_codec!(ImportArtifactResponse {
+    1: artifact_id => string,
+    2: sha256 => string,
+    3: size_bytes => u64,
+    4: deduplicated => bool,
+});
 
 /// `InspectArtifactResponse`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -343,31 +149,12 @@ pub struct ArchiveMember {
     pub role: String,
 }
 
-impl ArchiveMember {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_string(&mut out, 1, &self.path);
-        wire::write_uint64(&mut out, 2, self.size_bytes);
-        wire::write_string(&mut out, 3, &self.sha256);
-        wire::write_string(&mut out, 4, &self.role);
-        out
-    }
-
-    pub fn decode(input: &[u8]) -> Result<Self, WireError> {
-        let mut member = ArchiveMember::default();
-        let mut reader = Reader::new(input);
-        while let Some((field, value)) = reader.next_field()? {
-            match field {
-                1 => member.path = value.as_str(1)?.to_string(),
-                2 => member.size_bytes = value.as_u64()?,
-                3 => member.sha256 = value.as_str(3)?.to_string(),
-                4 => member.role = value.as_str(4)?.to_string(),
-                _ => {}
-            }
-        }
-        Ok(member)
-    }
-}
+proto_codec!(ArchiveMember {
+    1: path => string,
+    2: size_bytes => u64,
+    3: sha256 => string,
+    4: role => string,
+});
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PartitionEntry {

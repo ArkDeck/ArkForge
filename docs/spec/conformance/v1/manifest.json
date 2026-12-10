@@ -36,7 +36,8 @@
         "AF-CONF-ADMISSION-012",
         "AF-CONF-ADMISSION-013",
         "AF-CONF-ADMISSION-014",
-        "AF-CONF-ADMISSION-015"
+        "AF-CONF-ADMISSION-015",
+        "AF-CONF-ADMISSION-016"
       ],
       "files": {
         "admission/AF-CONF-ADMISSION-001/body.cbor": "7ce132ebe4347f4112c16d6216b41f9aef8c22bdb834354ab1ea13bc00455ff5",
@@ -57,7 +58,8 @@
         "admission/AF-CONF-ADMISSION-012/case.json": "c85846ec667cb690489d4ce5decfee220cd6e1380402a780e144a8aeb42f9359",
         "admission/AF-CONF-ADMISSION-013/case.json": "8b1d82e8888c56386c0a05402d4e8b524284218f5a0b163ca8d0933b09d04501",
         "admission/AF-CONF-ADMISSION-014/case.json": "5ee4c9c7c6412f545eef107b684bae07536a1c150afdf9dbc4f877d9e97dca7d",
-        "admission/AF-CONF-ADMISSION-015/case.json": "e53040a724266bcd09b69bb974308a37d4de35326aab8ee6568799de3ca79f4f"
+        "admission/AF-CONF-ADMISSION-015/case.json": "e53040a724266bcd09b69bb974308a37d4de35326aab8ee6568799de3ca79f4f",
+        "admission/AF-CONF-ADMISSION-016/case.json": "23d3ee42417439b710978fc946bbd302e060c819c7623d52ff279cbcfa3cb4bd"
       }
     },
     "canonical-cbor": {
@@ -325,7 +327,9 @@
         "AF-CONF-CRASH-018",
         "AF-CONF-CRASH-019",
         "AF-CONF-CRASH-020",
-        "AF-CONF-CRASH-021"
+        "AF-CONF-CRASH-021",
+        "AF-CONF-CRASH-022",
+        "AF-CONF-CRASH-023"
       ],
       "files": {
         "crash/AF-CONF-CRASH-001/case.json": "ced6822d6ed4b52a4d27fa55d1183585a4e71b3936b60be4d0446ecf13918a1b",
@@ -388,7 +392,13 @@
         "crash/AF-CONF-CRASH-020/case.json": "feb8d7ac552407d1b19c156d990d9fe2325da7c014a51734c46dbeacd8b82450",
         "crash/AF-CONF-CRASH-020/journal-frames.bin": "906ddaa354c9a13edb703b1afc13ec11d1c2fd155731d18a7ed456dcd645e736",
         "crash/AF-CONF-CRASH-020/journal-frames.bin.hex": "0097e1e1539e2dcc4c776ef0ea3b76541d73bebc287ae1dfe7245b07e723487c",
-        "crash/AF-CONF-CRASH-021/case.json": "16e2b13a762a016f0454eae2367fa019b823f1c67f3ba5af7920e2744caa6b7d"
+        "crash/AF-CONF-CRASH-021/case.json": "16e2b13a762a016f0454eae2367fa019b823f1c67f3ba5af7920e2744caa6b7d",
+        "crash/AF-CONF-CRASH-022/case.json": "ff44f191f994943f4358a936d75b11aa85cd8dcc59924231b0abbedc097c9983",
+        "crash/AF-CONF-CRASH-022/journal-frames.bin": "a8ba7373066e8d50f22d9105586e1b87717ebed01319f6eadf6c407fb056ed54",
+        "crash/AF-CONF-CRASH-022/journal-frames.bin.hex": "ad733737ff447ea36c9a4465afbdae847fdd80365f5eb26e865f126017973be3",
+        "crash/AF-CONF-CRASH-023/case.json": "f233424ddac75877ef94bf3c0c85bc2745c58846dd023dc7a273fb607c8749a5",
+        "crash/AF-CONF-CRASH-023/journal-frames.bin": "81de5c5c5f8cc08956408cce0b2c9a18ec41d3e47372898ddff6a4fa5393f93d",
+        "crash/AF-CONF-CRASH-023/journal-frames.bin.hex": "33f4545c9ff07516dbc5f647e26156151504859d85e81e6751520887223fddba"
       }
     },
     "hmac-sha256": {
@@ -1042,11 +1052,11 @@
     "state-machine": {
       "cases": ["AF-CONF-STATEMACHINE-001", "AF-CONF-STATEMACHINE-002", "AF-CONF-STATEMACHINE-003", "AF-CONF-STATEMACHINE-004", "AF-CONF-STATEMACHINE-005"],
       "files": {
-        "state-machine/AF-CONF-STATEMACHINE-001/case.json": "0faee5dd32a3c9cd0db5597f96f5003fb6b97738ba888b4f1ceda9a421e02a0e",
+        "state-machine/AF-CONF-STATEMACHINE-001/case.json": "39249b851f8add904fcc95e47c443e6f399a34e871aabb5dde83b13cb5a74508",
         "state-machine/AF-CONF-STATEMACHINE-002/case.json": "cce90e256afddbde0909f2f396c3e4a37a92a81715884bd74041000db98e42e6",
-        "state-machine/AF-CONF-STATEMACHINE-003/case.json": "e3f0d1df84751608a6ebe61ce524ce4fe333efb686cba8bc41b6d5cc15dfadc4",
+        "state-machine/AF-CONF-STATEMACHINE-003/case.json": "8520ba960ca7ca0fc436f612ea5355c7d70343bfa30cafc26c5d8f8560a4bb1a",
         "state-machine/AF-CONF-STATEMACHINE-004/case.json": "b50a54c51df902b7339dbe514e1fd8bbd368fa62be4b6615b5d289d7813d2161",
-        "state-machine/AF-CONF-STATEMACHINE-005/case.json": "4224e5f45084d5893605a15406c548062debac017e9686650f69dbc5e4b21dab"
+        "state-machine/AF-CONF-STATEMACHINE-005/case.json": "426ca367cb76c9f031b4c23c01288b386e5423478c76282c7f8bdfc8af3e9ade"
       }
     },
     "strict-yaml": {

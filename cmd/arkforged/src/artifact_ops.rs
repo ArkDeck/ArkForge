@@ -362,30 +362,14 @@ fn manifest_cache_path(store_root: &Path, digest: &Sha256Digest) -> std::path::P
         .join(format!("{}.manifest", digest))
 }
 
-#[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| error.to_string())
 }
 
-#[cfg(not(unix))]
-fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
-    let mut permissions = fs::metadata(path)
-        .map_err(|error| error.to_string())?
-        .permissions();
-    permissions.set_readonly(mode & 0o200 == 0);
-    fs::set_permissions(path, permissions).map_err(|error| error.to_string())
-}
-
-#[cfg(unix)]
 fn metadata_is_read_only(metadata: &fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     metadata.permissions().mode() & 0o222 == 0
-}
-
-#[cfg(not(unix))]
-fn metadata_is_read_only(metadata: &fs::Metadata) -> bool {
-    metadata.permissions().readonly()
 }
 
 pub fn manifest_response(manifest: &ArtifactManifest) -> InspectArtifactResponse {

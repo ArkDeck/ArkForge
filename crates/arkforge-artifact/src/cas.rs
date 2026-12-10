@@ -256,6 +256,12 @@ impl ContentAddressedStore {
                         limit: self.quota.max_artifact_bytes,
                     });
                 }
+                if report.store_bytes_in_use.saturating_add(written) > self.quota.max_total_bytes
+                    || report.volume_available_bytes
+                        < written.saturating_add(self.quota.min_free_bytes)
+                {
+                    return Err(CasError::QuotaExceeded(self.preflight(written)?));
+                }
                 hasher.update(&buffer[..count]);
                 staged.write_all(&buffer[..count])?;
             }
@@ -298,8 +304,8 @@ impl ContentAddressedStore {
         // sealed object from one that may have been edited since import.
         set_private_permissions(&staging_path, 0o400)?;
         if let Err(error) = fs::rename(&staging_path, &object_path) {
+            let _ = fs::remove_file(&staging_path);
             if object_path.exists() {
-                let _ = fs::remove_file(&staging_path);
                 return Ok(ImportedObject {
                     digest,
                     size_bytes: written,
@@ -480,10 +486,25 @@ impl ContentAddressedStore {
 
     pub fn total_bytes(&self) -> Result<u64, CasError> {
         let mut total = 0u64;
-        for digest in self.list_objects()? {
-            total += fs::metadata(self.object_path(&digest))
-                .map(|meta| meta.len())
-                .unwrap_or(0);
+        let objects = self.root.join(OBJECTS_DIR);
+        if !objects.exists() {
+            return Ok(0);
+        }
+        for prefix_entry in fs::read_dir(&objects)? {
+            let prefix_entry = prefix_entry?;
+            if !prefix_entry.file_type()?.is_dir() {
+                continue;
+            }
+            for object_entry in fs::read_dir(prefix_entry.path())? {
+                let object_entry = object_entry?;
+                if let Some(name) = object_entry.file_name().to_str()
+                    && Sha256Digest::parse_hex(name).is_ok()
+                {
+                    total = total.saturating_add(
+                        object_entry.metadata().map(|meta| meta.len()).unwrap_or(0),
+                    );
+                }
+            }
         }
         Ok(total)
     }
@@ -503,9 +524,11 @@ impl ContentAddressedStore {
 fn sanitize_holder(holder: &str) -> Result<&str, CasError> {
     let conforming = !holder.is_empty()
         && holder.len() <= 128
+        && holder != "."
+        && holder != ".."
         && holder
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'));
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
     if conforming {
         Ok(holder)
     } else {
@@ -522,37 +545,26 @@ fn create_private_dir(path: &Path) -> Result<(), CasError> {
 }
 
 fn create_private_file(path: &Path) -> Result<File, CasError> {
-    let file = File::create(path)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
     set_private_permissions(path, 0o600)?;
     Ok(file)
 }
 
-#[cfg(unix)]
 fn set_private_permissions(path: &Path, mode: u32) -> Result<(), CasError> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn set_private_permissions(path: &Path, mode: u32) -> Result<(), CasError> {
-    // Preserve the sealed-file invariant with the host read-only attribute on
-    // non-Unix platforms.
-    let mut permissions = fs::metadata(path)?.permissions();
-    permissions.set_readonly(mode & 0o200 == 0);
-    fs::set_permissions(path, permissions)?;
-    Ok(())
-}
-
-#[cfg(unix)]
 fn is_read_only(metadata: &fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     metadata.permissions().mode() & 0o222 == 0
-}
-
-#[cfg(not(unix))]
-fn is_read_only(metadata: &fs::Metadata) -> bool {
-    metadata.permissions().readonly()
 }
 
 #[cfg(test)]

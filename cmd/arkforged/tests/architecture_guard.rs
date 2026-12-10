@@ -192,11 +192,12 @@ fn the_dependency_direction_matches_the_architecture() {
 }
 
 #[test]
-fn unsafe_is_confined_to_the_usb_ffi_crate() {
-    // AFD-0001 as revised by CHG-2026-063.  The direct IOKit ABI requires raw
-    // pointers, but no protocol, daemon, provider, or neutral core crate may
-    // acquire an unsafe surface as a side effect of that decision.
+fn unsafe_is_confined_to_audited_boundaries() {
+    // AFD-0001 as revised by CHG-2026-063 (IOKit USB ABI) and AFD-0001
+    // Amendment 2026-12-10 (gated ARMv8 `sha2` hardware intrinsics). No other
+    // protocol, daemon, provider, or neutral core file may contain `unsafe`.
     let root = repo_root();
+    let allowed_sha256 = root.join("crates/arkforge-core/src/digest/sha256_aarch64.rs");
     for directory in ["crates", "cmd"] {
         for entry in std::fs::read_dir(root.join(directory)).expect("workspace directory") {
             let entry = entry.expect("directory entry");
@@ -207,10 +208,13 @@ fn unsafe_is_confined_to_the_usb_ffi_crate() {
             let mut sources = Vec::new();
             collect(&src, &mut sources);
             for (path, source) in sources {
+                if path == allowed_sha256 {
+                    continue;
+                }
                 let code = code_only(&source);
                 assert!(
                     !code.contains("unsafe "),
-                    "{} contains unsafe code outside crates/arkforge-usb",
+                    "{} contains unsafe code outside crates/arkforge-usb and sha256_aarch64.rs",
                     path.display()
                 );
             }

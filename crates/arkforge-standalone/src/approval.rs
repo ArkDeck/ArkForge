@@ -15,8 +15,8 @@
 use crate::StandaloneError;
 use arkforge_core::digest::sha256;
 use arkforge_ipc::wire;
-use arkforge_platform::{protect_path, replace_file, sync_directory};
-use std::io::{Read, Write};
+use arkforge_platform::{atomic_write_owner_only, ensure_owner_dir};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The directory this module owns inside a runtime directory.
@@ -38,14 +38,10 @@ pub enum Provenance {
     Argv,
 }
 
-impl Provenance {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Provenance::InteractiveTty => "interactive-tty",
-            Provenance::Argv => "argv",
-        }
-    }
-}
+arkforge_core::string_enum!(Provenance {
+    InteractiveTty => "interactive-tty",
+    Argv => "argv",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalRecord {
@@ -100,11 +96,7 @@ impl ApprovalRecord {
 /// rather than overwritten.
 pub fn record(runtime_dir: &Path, approval: &ApprovalRecord) -> Result<String, StandaloneError> {
     let directory = runtime_dir.join(APPROVAL_DIR);
-    std::fs::create_dir_all(&directory)
-        .map_err(|error| io_failure("create the approval store", error))?;
-    protect_path(&directory, true)
-        .map_err(|error| io_failure("protect the approval store", error))?;
-
+    ensure_owner_dir(&directory).map_err(|e| io_failure("prepare the approval store", e))?;
     let approval_id = approval.approval_id();
     let encoded = approval.encode();
     let target = directory.join(file_name(&approval_id));
@@ -112,7 +104,7 @@ pub fn record(runtime_dir: &Path, approval: &ApprovalRecord) -> Result<String, S
         let mut bytes = Vec::new();
         existing
             .read_to_end(&mut bytes)
-            .map_err(|error| io_failure("read the existing approval", error))?;
+            .map_err(|e| io_failure("read the existing approval", e))?;
         if bytes == encoded {
             return Ok(approval_id);
         }
@@ -123,31 +115,10 @@ pub fn record(runtime_dir: &Path, approval: &ApprovalRecord) -> Result<String, S
             false,
         ));
     }
-
-    let temporary = directory.join(format!("{}.next", file_name(&approval_id).display()));
-    {
-        let mut file = std::fs::File::create(&temporary)
-            .map_err(|error| io_failure("create the approval transaction", error))?;
-        protect_path(&temporary, false)
-            .map_err(|error| io_failure("protect the approval transaction", error))?;
-        file.write_all(&encoded)
-            .and_then(|_| file.sync_all())
-            .map_err(|error| io_failure("write the approval transaction", error))?;
-    }
-    replace_file(&temporary, &target).map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
-        io_failure("commit the approval", error)
-    })?;
-    sync_directory(&directory).map_err(|error| io_failure("sync the approval store", error))?;
+    atomic_write_owner_only(&target, &encoded).map_err(|e| io_failure("commit the approval", e))?;
     Ok(approval_id)
 }
 
-/// The key under which a (physical board, exact profile) pair is remembered.
-///
-/// Both halves must be facts that survive re-observation. An observation id or
-/// a bus position would make every replug look like a new board and every
-/// confirmation the first one, which would train the operator to type past the
-/// screen that exists to stop them.
 pub fn first_flash_key(physical_identity_digest: &str, profile_digest: &str) -> String {
     let mut payload = FIRST_FLASH_DOMAIN.to_vec();
     payload.extend_from_slice(physical_identity_digest.as_bytes());
@@ -156,7 +127,6 @@ pub fn first_flash_key(physical_identity_digest: &str, profile_digest: &str) -> 
     sha256(&payload).to_hex()
 }
 
-/// Whether this host has ever completed a flash for that pair.
 pub fn is_first_flash(runtime_dir: &Path, key: &str) -> bool {
     !runtime_dir
         .join(FIRST_FLASH_DIR)
@@ -164,26 +134,11 @@ pub fn is_first_flash(runtime_dir: &Path, key: &str) -> bool {
         .exists()
 }
 
-/// Records a completed flash for that pair.
-///
-/// Called only after a job reaches a successful terminal state, so a failed or
-/// interrupted attempt never spends the first confirmation.
 pub fn record_first_flash(runtime_dir: &Path, key: &str) -> Result<(), StandaloneError> {
     let directory = runtime_dir.join(FIRST_FLASH_DIR);
-    std::fs::create_dir_all(&directory)
-        .map_err(|error| io_failure("create the first-flash store", error))?;
-    protect_path(&directory, true)
-        .map_err(|error| io_failure("protect the first-flash store", error))?;
-    let target = directory.join(file_name(key));
-    let mut file = std::fs::File::create(&target)
-        .map_err(|error| io_failure("record the completed flash", error))?;
-    protect_path(&target, false)
-        .map_err(|error| io_failure("protect the completed flash record", error))?;
-    file.write_all(key.as_bytes())
-        .and_then(|_| file.sync_all())
-        .map_err(|error| io_failure("write the completed flash record", error))?;
-    sync_directory(&directory).map_err(|error| io_failure("sync the first-flash store", error))?;
-    Ok(())
+    ensure_owner_dir(&directory).map_err(|e| io_failure("prepare the first-flash store", e))?;
+    atomic_write_owner_only(&directory.join(file_name(key)), key.as_bytes())
+        .map_err(|e| io_failure("write the completed flash record", e))
 }
 
 /// A file name that cannot escape its directory whatever the identifier holds.

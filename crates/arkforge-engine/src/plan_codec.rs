@@ -6,7 +6,7 @@
 use crate::StoredPlan;
 use arkforge_core::Sha256Digest;
 use arkforge_core::authority::*;
-use arkforge_core::digest::{CanonicalCbor, CborValue, decode_canonical};
+use arkforge_core::digest::{CborValue, decode_canonical};
 use arkforge_core::effect::*;
 use arkforge_core::identity::*;
 use arkforge_core::ids::*;
@@ -47,25 +47,18 @@ pub(crate) fn validate(plan: &StoredPlan) -> Result<()> {
 
 pub(crate) fn encode(plan: &StoredPlan) -> Result<Vec<u8>> {
     validate(plan)?;
+    let envelope_bytes = checked(plan.envelope.digest_body_bytes())?;
+    encode_validated(plan, envelope_bytes)
+}
+
+fn encode_validated(plan: &StoredPlan, envelope_bytes: Vec<u8>) -> Result<Vec<u8>> {
     let bytes = checked(
-        CborValue::map(vec![
-            ("storageVersion", CborValue::Unsigned(1)),
-            ("planDigest", plan.envelope.plan_digest.to_cbor()),
-            (
-                "envelope",
-                CborValue::bytes(checked(plan.envelope.digest_body_bytes())?),
-            ),
-            (
-                "privateActions",
-                CborValue::array(
-                    plan.private_plan
-                        .actions
-                        .iter()
-                        .map(CanonicalCbor::to_cbor)
-                        .collect(),
-                ),
-            ),
-        ])
+        arkforge_core::cbor_map! {
+            "storageVersion" => 1u64,
+            "planDigest" => plan.envelope.plan_digest,
+            "envelope" => CborValue::bytes(envelope_bytes),
+            "privateActions" => plan.private_plan.actions,
+        }
         .to_canonical_bytes(),
     )?;
     if bytes.len() as u64 > MAX_BYTES {
@@ -130,8 +123,9 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<StoredPlan> {
         created_at_epoch_ms: uint(field(&body, "createdAtEpochMs")?)?,
         expires_at_epoch_ms: uint(field(&body, "expiresAtEpochMs")?)?,
     }))?;
+    let recomputed_body = checked(envelope.digest_body_bytes())?;
     if envelope.plan_digest != digest(field(&storage, "planDigest")?)?
-        || checked(envelope.digest_body_bytes())? != body_bytes
+        || recomputed_body != body_bytes
     {
         return Err("sealed envelope bytes or digest do not match".into());
     }
@@ -139,7 +133,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<StoredPlan> {
         envelope,
         private_plan,
     };
-    if encode(&stored)? != bytes {
+    if encode_validated(&stored, recomputed_body)? != bytes {
         return Err("unsupported or inconsistent private plan storage fields".into());
     }
     Ok(stored)
@@ -148,7 +142,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<StoredPlan> {
 fn field<'a>(value: &'a CborValue, key: &str) -> Result<&'a CborValue> {
     map(value)?
         .iter()
-        .find_map(|(name, value)| (name == &CborValue::text(key)).then_some(value))
+        .find_map(|(name, value)| matches!(name, CborValue::Text(s) if s == key).then_some(value))
         .ok_or_else(|| format!("missing sealed field {key}"))
 }
 fn map(value: &CborValue) -> Result<&[(CborValue, CborValue)]> {
@@ -233,13 +227,7 @@ fn range(value: &CborValue) -> Result<ByteRange> {
     ))
 }
 fn boot_field(value: &CborValue) -> Result<BootMetadataField> {
-    match text(value)? {
-        "activeSlot" => Ok(BootMetadataField::ActiveSlot),
-        "bootCount" => Ok(BootMetadataField::BootCount),
-        "updaterCommand" => Ok(BootMetadataField::UpdaterCommand),
-        "lockState" => Ok(BootMetadataField::LockState),
-        _ => Err("unknown boot metadata field".into()),
-    }
+    BootMetadataField::parse(text(value)?).ok_or_else(|| "unknown boot metadata field".into())
 }
 fn target(value: &CborValue) -> Result<SemanticTarget> {
     let [(key, value)] = map(value)? else {
@@ -280,11 +268,8 @@ fn action(value: &CborValue) -> Result<PrivateActionRecord> {
     Ok(PrivateActionRecord {
         action_id: checked(ActionId::new(text(field(value, "actionId")?)?))?,
         step_id: checked(StepId::new(text(field(value, "stepId")?)?))?,
-        role: match text(field(value, "role")?)? {
-            "primaryEffect" => PrivateActionRole::PrimaryEffect,
-            "readOnlyTransportSubAction" => PrivateActionRole::ReadOnlyTransportSubAction,
-            _ => return Err("unknown action role".into()),
-        },
+        role: PrivateActionRole::parse(text(field(value, "role")?)?)
+            .ok_or("unknown action role")?,
         effect_class: workflow_effect(field(value, "effectClass")?)?,
         declared_target: optional(field(value, "declaredTarget")?, target)?,
         declared_range: optional(field(value, "declaredRange")?, range)?,
@@ -393,12 +378,7 @@ fn postflight(value: &CborValue) -> Result<PostflightPolicy> {
     })
 }
 fn impact(value: &CborValue) -> Result<DataImpactState> {
-    match text(value)? {
-        "preserved" => Ok(DataImpactState::Preserved),
-        "overwritten" => Ok(DataImpactState::Overwritten),
-        "unknown" => Ok(DataImpactState::Unknown),
-        _ => Err("unknown data impact".into()),
-    }
+    DataImpactState::parse(text(value)?).ok_or_else(|| "unknown data impact".into())
 }
 fn effects(value: &CborValue) -> Result<EffectSet> {
     let data = field(value, "dataImpact")?;

@@ -133,9 +133,10 @@ fn reconcile_api_durably_enters_reconciling_then_returns_unknown_without_a_plan(
     );
     assert_eq!(
         first_string_field(&response.payload, 6).as_deref(),
-        Some("outcomeUnknown")
+        Some("recoveryAssessable")
     );
     let job = service.jobs.job(job_id).unwrap();
+    assert_eq!(job.state(), arkforge_engine::JobState::RecoveryAssessable);
     assert!(
         job.events_from(0)
             .iter()

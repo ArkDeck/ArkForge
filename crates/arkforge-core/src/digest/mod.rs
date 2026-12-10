@@ -7,8 +7,10 @@
 
 pub mod cbor;
 pub mod sha256;
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+mod sha256_aarch64;
 
-pub use cbor::{CanonicalCbor, CborError, CborValue, decode_canonical};
+pub use cbor::{CanonicalCbor, CborError, CborMap, CborValue, decode_canonical};
 pub use sha256::{DigestParseError, Sha256, Sha256Digest, sha256};
 
 /// A digest domain separator.

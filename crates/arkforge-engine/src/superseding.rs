@@ -19,7 +19,7 @@
 //! that is only an assessment. Admission stays the authority's (14.6).
 
 use crate::journal::Journal;
-use crate::recovery::{PermitLedger, fact};
+use crate::recovery::fact;
 use arkforge_authority_api::{EffectSetCompleteness, PossibleEffectSet};
 use arkforge_core::effect::{DataImpact, DataImpactState, EffectSet, PersistentEffect};
 use arkforge_core::ids::{ActionId, OpaqueId};
@@ -44,7 +44,7 @@ pub fn possible_effects(
     plan: &StoredProviderPlan,
     declared_data_impact: &DataImpact,
 ) -> PossibleEffectSet {
-    let ledger = PermitLedger::from_journal(journal);
+    let ledger = journal.permit_ledger();
     let unresolved = ledger.unresolved();
 
     let mut persistent: Vec<PersistentEffect> = Vec::new();
@@ -124,38 +124,44 @@ fn effect_of(action: &arkforge_core::projection::PrivateActionRecord) -> EffectB
         // A mode change or reboot leaves no persistent effect. It is still
         // recorded as a source action, so an operator can see which unresolved
         // actions were considered.
-        WorkflowEffect::Transient | WorkflowEffect::Mutating => EffectBound::None,
-        WorkflowEffect::Destructive => match (&action.declared_target, action.declared_range) {
-            (Some(SemanticTarget::Partition(partition)), Some(range)) => {
-                match action.content_digest {
-                    Some(content) => EffectBound::Persistent(PersistentEffect::WritePartition {
-                        partition: partition.clone(),
-                        range,
-                        content,
-                    }),
-                    None => EffectBound::Persistent(PersistentEffect::ErasePartition {
-                        partition: partition.clone(),
-                        range,
-                    }),
+        WorkflowEffect::Transient => EffectBound::None,
+        WorkflowEffect::Mutating | WorkflowEffect::Destructive => {
+            match (&action.declared_target, action.declared_range) {
+                (Some(SemanticTarget::Partition(partition)), Some(range)) => {
+                    match action.content_digest {
+                        Some(content) => {
+                            EffectBound::Persistent(PersistentEffect::WritePartition {
+                                partition: partition.clone(),
+                                range,
+                                content,
+                            })
+                        }
+                        None => EffectBound::Persistent(PersistentEffect::ErasePartition {
+                            partition: partition.clone(),
+                            range,
+                        }),
+                    }
                 }
-            }
-            (Some(SemanticTarget::RawRegion(region)), Some(range)) => {
-                match action.content_digest {
-                    Some(content) => EffectBound::Persistent(PersistentEffect::WriteRawRegion {
-                        region: region.clone(),
-                        range,
-                        content,
-                    }),
-                    // A raw region written with unknown content cannot be
-                    // bounded: nothing says what is there now.
-                    None => EffectBound::Unbounded,
+                (Some(SemanticTarget::RawRegion(region)), Some(range)) => {
+                    match action.content_digest {
+                        Some(content) => {
+                            EffectBound::Persistent(PersistentEffect::WriteRawRegion {
+                                region: region.clone(),
+                                range,
+                                content,
+                            })
+                        }
+                        // A raw region written with unknown content cannot be
+                        // bounded: nothing says what is there now.
+                        None => EffectBound::Unbounded,
+                    }
                 }
+                // Mutating/destructive with no named target or no range. This is
+                // what the projection validator exists to prevent, so reaching it
+                // means the plan is not one this engine can reason about.
+                _ => EffectBound::Unbounded,
             }
-            // Destructive with no named target or no range. This is what the
-            // projection validator exists to prevent, so reaching it means the
-            // plan is not one this engine can reason about.
-            _ => EffectBound::Unbounded,
-        },
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 //! HMAC-SHA-256 (RFC 2104), vectors from RFC 4231 plus the key handling edge
 //! the permit tag depends on (key longer than the block size is hashed first).
 
-use crate::json::{Json, hex, unhex};
+use crate::json::{hex, unhex};
 use crate::suites::case_id;
 use crate::tree::{Case, Tree};
 use arkforge_core::digest::hmac_sha256;
@@ -78,11 +78,8 @@ pub fn populate(tree: &mut Tree) {
                 requirements: vec!["AF-DIG-002"],
                 kind: "digest",
                 description: "HMAC-SHA-256(key, data), lowercase hex.".to_string(),
-                input: Json::object(vec![
-                    ("keyHex", Json::str(hex(key))),
-                    ("dataHex", Json::str(hex(data))),
-                ]),
-                expected: Json::object(vec![("tag", Json::str(*published))]),
+                input: crate::jobj! {"keyHex" => hex(key), "dataHex" => hex(data)},
+                expected: crate::jobj! {"tag" => *published},
             },
             Vec::new(),
         );

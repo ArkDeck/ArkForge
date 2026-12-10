@@ -22,19 +22,16 @@ fn effect(partition: &str, start: u64) -> PersistentEffect {
 
 fn verdict_json(verdict: ReconcileVerdict) -> Json {
     match verdict {
-        ReconcileVerdict::Succeeded => Json::object(vec![("verdict", Json::str("succeeded"))]),
+        ReconcileVerdict::Succeeded => crate::jobj! {"verdict" => "succeeded"},
         ReconcileVerdict::ConfirmedNotExecuted => {
-            Json::object(vec![("verdict", Json::str("confirmedNotExecuted"))])
+            crate::jobj! {"verdict" => "confirmedNotExecuted"}
         }
-        ReconcileVerdict::ConfirmedPartial { present, absent } => Json::object(vec![
-            ("verdict", Json::str("confirmedPartial")),
-            ("present", Json::Unsigned(present as u64)),
-            ("absent", Json::Unsigned(absent as u64)),
-        ]),
-        ReconcileVerdict::StillUnknown { reason } => Json::object(vec![
-            ("verdict", Json::str("stillUnknown")),
-            ("reason", Json::str(reason)),
-        ]),
+        ReconcileVerdict::ConfirmedPartial { present, absent } => {
+            crate::jobj! {"verdict" => "confirmedPartial", "present" => present as u64, "absent" => absent as u64}
+        }
+        ReconcileVerdict::StillUnknown { reason } => {
+            crate::jobj! {"verdict" => "stillUnknown", "reason" => reason}
+        }
     }
 }
 
@@ -67,19 +64,10 @@ pub fn populate(tree: &mut Tree) {
             requirements: vec!["AF-REC-003", "AF-DIG-008"],
             kind: "digest",
             description: "Encode the conservative union of unresolved effects and hash it in the possible-effect-set domain before any read-only reconcile begins.".to_string(),
-            input: Json::object(vec![("bodyFile", Json::str("possible-effect-set.cbor"))]),
-            expected: Json::object(vec![
-                (
-                    "domain",
-                    Json::str(
-                        String::from_utf8_lossy(Domain::PossibleEffectSet.as_bytes())
+            input: crate::jobj!{"bodyFile" => "possible-effect-set.cbor"},
+            expected: crate::jobj!{"domain" => String::from_utf8_lossy(Domain::PossibleEffectSet.as_bytes())
                             .replace('\0', "\\0"),
-                    ),
-                ),
-                ("digest", Json::str(possible.digest().unwrap().to_hex())),
-                ("diag", Json::str(diag(&decode_canonical(&body).unwrap()))),
-                ("permitsRecoveryAssessment", Json::Bool(true)),
-            ]),
+                "digest" => possible.digest().unwrap().to_hex(), "diag" => diag(&decode_canonical(&body).unwrap()), "permitsRecoveryAssessment" => true},
         },
         vec![("possible-effect-set.cbor", body)],
     );
@@ -125,10 +113,7 @@ pub fn populate(tree: &mut Tree) {
                     EffectObservation::Absent => "absent",
                     EffectObservation::Indeterminate => "indeterminate",
                 };
-                Json::object(vec![
-                    ("effect", Json::str(partition)),
-                    ("observation", Json::str(result)),
-                ])
+                crate::jobj! {"effect" => partition, "observation" => result}
             })
             .collect();
         tree.case(
@@ -139,7 +124,7 @@ pub fn populate(tree: &mut Tree) {
                 requirements: vec!["AF-REC-002"],
                 kind: "derive",
                 description: "Reduce read-only observations only. No verdict authorizes replay, and an indeterminate or empty observation set remains stillUnknown.".to_string(),
-                input: Json::object(vec![("observations", Json::Array(labels))]),
+                input: crate::jobj!{"observations" => Json::Array(labels)},
                 expected: verdict_json(reconcile(&observations)),
             },
             Vec::new(),

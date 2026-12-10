@@ -1,7 +1,7 @@
 # ArkForge Spec v1 — crash dispositions (architecture.md §13.3 as data)
 #
 # schema: arkforge.state-machine/v1
-# status: normative — fixture AF-CONF-CRASH-001..021 pins every row.
+# status: normative — fixture AF-CONF-CRASH-001..023 pins every row.
 # source: crates/arkforge-engine/src/recovery.rs CrashDisposition::derive, PermitLedger
 #
 # Derivation for job J over its replayed records. An explicit jobId fact is
@@ -9,14 +9,16 @@
 # untagged step-scoped records also belong to its sole job:
 #   1. no jobCreated record            → noJob
 #   2. first outcomeClassified whose `outcome` is a terminal state → concluded(state)
-#   3. newest record carrying a permitId fact names permit P; if none → safeToCancel
-#   4. ledger(P):
+#   3. any permit in J is unresolved (intentDurable | consumingOutcomeUnknown) → outcomeUnknown(newest unresolved P)
+#   4. any stepCheckpointed naming a permit occurs before its first settling receipt → outcomeUnknown(P)
+#   5. newest record carrying a permitId fact names permit P; if none → safeToCancel
+#   6. ledger(P):
 #        unseen                     → safeToCancel
 #        acceptedIntentNotDurable   → dispatchForbiddenUntilIntentDurable(P)
 #        intentDurable              → outcomeUnknown(P)
 #        consumingOutcomeUnknown    → outcomeUnknown(P)
-#        consumed, no stepCheckpointed naming P → receiptDurableCheckpointMissing(P)
-#        consumed, checkpointed     → replayFromCheckpoint
+#        consumed, no stepCheckpointed naming P after its receipt → receiptDurableCheckpointMissing(P)
+#        consumed, checkpointed after receipt → replayFromCheckpoint
 #   No row permits a new external effect.
 schema: arkforge.state-machine/v1
 machine: crash-disposition
@@ -65,19 +67,19 @@ rows:
     fixtures: [AF-CONF-CRASH-005]
   - id: AF-CRASH-R-004
     disposition: outcomeUnknown
-    when: newest permit is intentDurable or consumingOutcomeUnknown
+    when: any permit in the job is intentDurable or consumingOutcomeUnknown, or any stepCheckpointed appears before its permit's first settling receipt
     action: reconcile (read-only); never replay
     permits_external_effect: false
-    fixtures: [AF-CONF-CRASH-006, AF-CONF-CRASH-007, AF-CONF-CRASH-008]
+    fixtures: [AF-CONF-CRASH-006, AF-CONF-CRASH-007, AF-CONF-CRASH-008, AF-CONF-CRASH-022, AF-CONF-CRASH-023]
   - id: AF-CRASH-R-005
     disposition: receiptDurableCheckpointMissing
-    when: newest permit has a semantic receipt (with or without the following permitConsumed marker) and no stepCheckpointed names it
+    when: newest permit has a semantic receipt (with or without the following permitConsumed marker) and no stepCheckpointed follows it
     action: replay the receipt only after canonical body, identity and digest validation; classify outcomeUnknown and reconcile read-only; do not synthesize the checkpoint, infer success, or re-execute
     permits_external_effect: false
     fixtures: [AF-CONF-CRASH-009, AF-CONF-CRASH-010]
   - id: AF-CRASH-R-006
     disposition: replayFromCheckpoint
-    when: newest permit is consumed and checkpointed
+    when: all permits are settled without ordering violations and the newest permit is consumed with a stepCheckpointed strictly after its first settling receipt
     action: replay validated receipt events to the authority; without a durable terminal outcome classify outcomeUnknown; checkpoint count alone is not success; do not re-execute
     permits_external_effect: false
     fixtures: [AF-CONF-CRASH-011, AF-CONF-CRASH-019]
@@ -88,10 +90,10 @@ rows:
     permits_external_effect: false
     fixtures: [AF-CONF-CRASH-012, AF-CONF-CRASH-013, AF-CONF-CRASH-014, AF-CONF-CRASH-015, AF-CONF-CRASH-016, AF-CONF-CRASH-021]
   - id: AF-CRASH-R-008
-    disposition: (newest permit decides)
+    disposition: (unresolved permits dominate; else newest permit decides)
     when: several permits are mentioned
-    action: derive from the permit named by the newest record carrying permitId
-    fixtures: [AF-CONF-CRASH-018, AF-CONF-CRASH-019]
+    action: any unresolved permit forces outcomeUnknown; otherwise derive from the permit named by the newest record carrying permitId
+    fixtures: [AF-CONF-CRASH-018, AF-CONF-CRASH-019, AF-CONF-CRASH-022]
   - id: AF-CRASH-R-009
     disposition: (other jobs ignored)
     when: records for another job share the journal

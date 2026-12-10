@@ -34,18 +34,11 @@ pub struct SocIdentity {
 
 impl CanonicalCbor for SocIdentity {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("vendor", self.vendor.to_cbor()),
-            ("family", self.family.to_cbor()),
-        ])
+        crate::cbor_map! { "vendor" => self.vendor, "family" => self.family }
     }
 }
 
 /// Which hardware revisions the profile covers.
-///
-/// A production profile may not use a wildcard unless accepted evidence proves
-/// revision independence, and that evidence is named in the profile
-/// (architecture.md 18.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HardwareRevisionPolicy {
     Allow(Vec<String>),
@@ -55,17 +48,9 @@ pub enum HardwareRevisionPolicy {
 impl CanonicalCbor for HardwareRevisionPolicy {
     fn to_cbor(&self) -> CborValue {
         match self {
-            HardwareRevisionPolicy::Allow(revisions) => CborValue::map(vec![(
-                "allow",
-                CborValue::array(
-                    revisions
-                        .iter()
-                        .map(|revision| CborValue::text(revision.clone()))
-                        .collect(),
-                ),
-            )]),
+            HardwareRevisionPolicy::Allow(revisions) => crate::cbor_map! { "allow" => revisions },
             HardwareRevisionPolicy::AnyRevision { evidence_ref } => {
-                CborValue::map(vec![("anyRevisionEvidence", evidence_ref.to_cbor())])
+                crate::cbor_map! { "anyRevisionEvidence" => evidence_ref }
             }
         }
     }
@@ -91,51 +76,36 @@ impl ProviderCombination {
 
 impl CanonicalCbor for ProviderCombination {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("providerId", self.provider_id.to_cbor()),
-            ("backend", self.backend.to_cbor()),
-            ("minimumVersion", self.minimum_version.to_cbor()),
-            (
-                "maximumVersionExclusive",
-                self.maximum_version_exclusive.to_cbor(),
-            ),
-        ])
+        crate::cbor_map! {
+            "providerId" => self.provider_id,
+            "backend" => self.backend,
+            "minimumVersion" => self.minimum_version,
+            "maximumVersionExclusive" => self.maximum_version_exclusive,
+        }
     }
 }
 
 /// A USB identity that indicates a mode.
-///
-/// architecture.md 11.2 permits VID/PID inside a Profile or Transport but
-/// forbids them from forming a stable target on their own — so this maps an
-/// identity to a *mode*, never to a device. Which board answered is still
-/// decided by serial, topology and protocol identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsbModeIdentity {
     pub mode: DeviceMode,
     pub vendor_id: u16,
     pub product_id: u16,
-    /// The evidence entry this identity was measured under. A VID/PID pair
-    /// nobody measured is a guess, and a guess that names a mode is how a
-    /// wrong device gets adopted.
     pub evidence_ref: OpaqueId,
 }
 
 impl CanonicalCbor for UsbModeIdentity {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("mode", self.mode.to_cbor()),
-            ("vendorId", CborValue::Unsigned(self.vendor_id as u64)),
-            ("productId", CborValue::Unsigned(self.product_id as u64)),
-            ("evidenceRef", self.evidence_ref.to_cbor()),
-        ])
+        crate::cbor_map! {
+            "mode" => self.mode,
+            "vendorId" => self.vendor_id,
+            "productId" => self.product_id,
+            "evidenceRef" => self.evidence_ref,
+        }
     }
 }
 
 /// A mode and the aliases that mean the same mode.
-///
-/// Aliases are declared, not inferred: on DAYU200 the "normal" mode answers to
-/// more than one name during re-enumeration, and a preflight that did not know
-/// that rejected a healthy device (#1067).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeDeclaration {
     pub id: DeviceMode,
@@ -150,13 +120,7 @@ impl ModeDeclaration {
 
 impl CanonicalCbor for ModeDeclaration {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("id", self.id.to_cbor()),
-            (
-                "aliases",
-                CborValue::array(self.aliases.iter().map(|alias| alias.to_cbor()).collect()),
-            ),
-        ])
+        crate::cbor_map! { "id" => self.id, "aliases" => self.aliases }
     }
 }
 
@@ -164,144 +128,82 @@ impl CanonicalCbor for ModeDeclaration {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RebindTolerance {
     pub require_disconnect: bool,
-    /// How long transitional observations are still evidence rather than
-    /// failure (architecture.md 11.3).
     pub tolerance_window_ms: u64,
-    /// Whether a malformed descriptor mid-re-enumeration is tolerated inside
-    /// the window (#1068).
     pub tolerate_transient_malformed: bool,
 }
 
 impl CanonicalCbor for RebindTolerance {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            (
-                "requireDisconnect",
-                CborValue::Bool(self.require_disconnect),
-            ),
-            (
-                "toleranceWindowMs",
-                CborValue::Unsigned(self.tolerance_window_ms),
-            ),
-            (
-                "tolerateTransientMalformed",
-                CborValue::Bool(self.tolerate_transient_malformed),
-            ),
-        ])
+        crate::cbor_map! {
+            "requireDisconnect" => self.require_disconnect,
+            "toleranceWindowMs" => self.tolerance_window_ms,
+            "tolerateTransientMalformed" => self.tolerate_transient_malformed,
+        }
     }
 }
 
 /// Whether an identity field survives a transition.
-///
-/// Measured, not assumed. On DAYU200 both the USB serial and the port path
-/// change between HDC-normal and Loader — the loader personality enumerates
-/// behind a different hub — so a rebind that required either to match would
-/// reject a healthy board (measured 2026-08-14, AD-009).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentityFieldPolicy {
     MustMatch,
     MayChange,
 }
 
-impl IdentityFieldPolicy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            IdentityFieldPolicy::MustMatch => "must-match",
-            IdentityFieldPolicy::MayChange => "may-change",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "must-match" => Some(IdentityFieldPolicy::MustMatch),
-            "may-change" => Some(IdentityFieldPolicy::MayChange),
-            _ => None,
-        }
-    }
-}
-
-impl CanonicalCbor for IdentityFieldPolicy {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
-    }
-}
+crate::string_enum!(cbor IdentityFieldPolicy {
+    MustMatch => "must-match",
+    MayChange => "may-change",
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeTransition {
     pub from: DeviceMode,
     pub to: DeviceMode,
-    /// The managed control action that effects the transition. ArkForge names
-    /// the action; the authority's adapter maps it to a real control port
-    /// (architecture.md 9.2).
     pub action: OpaqueId,
     pub rebind: RebindTolerance,
-    /// Whether the USB serial survives this transition.
     pub serial_policy: IdentityFieldPolicy,
-    /// Whether the port path survives this transition.
     pub topology_policy: IdentityFieldPolicy,
 }
 
 impl CanonicalCbor for ModeTransition {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("from", self.from.to_cbor()),
-            ("to", self.to.to_cbor()),
-            ("action", self.action.to_cbor()),
-            ("rebind", self.rebind.to_cbor()),
-            ("serialPolicy", self.serial_policy.to_cbor()),
-            ("topologyPolicy", self.topology_policy.to_cbor()),
-        ])
+        crate::cbor_map! {
+            "from" => self.from,
+            "to" => self.to,
+            "action" => self.action,
+            "rebind" => self.rebind,
+            "serialPolicy" => self.serial_policy,
+            "topologyPolicy" => self.topology_policy,
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageDeclaration {
     pub kind: OpaqueId,
-    /// `None` when the medium's block size has not been measured. An
-    /// executable plan needs it; a research profile may honestly lack it.
     pub logical_block_size: Option<u32>,
 }
 
 impl CanonicalCbor for StorageDeclaration {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("kind", self.kind.to_cbor()),
-            (
-                "logicalBlockSize",
-                match self.logical_block_size {
-                    Some(size) => CborValue::Unsigned(size as u64),
-                    None => CborValue::Null,
-                },
-            ),
-        ])
+        crate::cbor_map! { "kind" => self.kind, "logicalBlockSize" => self.logical_block_size }
     }
 }
 
 /// How far each face of the medium reaches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadDomainPolicy {
-    /// The write face. `full-disk` on DAYU200: a short read window does not
-    /// imply a short write window (AD-006).
     pub write: WriteDomainDeclaration,
     pub read: ReadDomainDeclaration,
-    /// The byte an erased or unreachable region reads as. On DAYU200, `0xCC`.
-    /// `None` when nobody has measured it, which is different from `Some(0x00)`.
     pub erased_medium_filler: Option<u8>,
 }
 
 impl CanonicalCbor for ReadDomainPolicy {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("write", CborValue::text(self.write.as_str())),
-            ("read", self.read.to_cbor()),
-            (
-                "erasedMediumFiller",
-                match self.erased_medium_filler {
-                    Some(byte) => CborValue::Unsigned(byte as u64),
-                    None => CborValue::Null,
-                },
-            ),
-        ])
+        crate::cbor_map! {
+            "write" => self.write,
+            "read" => self.read,
+            "erasedMediumFiller" => self.erased_medium_filler.map(u64::from),
+        }
     }
 }
 
@@ -311,51 +213,30 @@ pub enum WriteDomainDeclaration {
     CharacterizeAtRuntime,
 }
 
-impl WriteDomainDeclaration {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            WriteDomainDeclaration::FullDisk => "full-disk",
-            WriteDomainDeclaration::CharacterizeAtRuntime => "characterize-at-runtime",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "full-disk" => Some(WriteDomainDeclaration::FullDisk),
-            "characterize-at-runtime" => Some(WriteDomainDeclaration::CharacterizeAtRuntime),
-            _ => None,
-        }
-    }
-}
+crate::string_enum!(cbor WriteDomainDeclaration {
+    FullDisk => "full-disk",
+    CharacterizeAtRuntime => "characterize-at-runtime",
+});
 
 /// A target the profile permits writing, and how it is verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllowedTarget {
     pub partition: PartitionId,
-    /// Position in the write order, starting at 1.
     pub write_order: u32,
-    /// Sector offset the device's own table must agree with.
     pub offset_sectors: u64,
-    /// The artifact member that supplies the content, when the format has one.
     pub source_member: Option<String>,
     pub verification: TargetVerificationDeclaration,
 }
 
 impl CanonicalCbor for AllowedTarget {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("partition", self.partition.to_cbor()),
-            ("writeOrder", CborValue::Unsigned(self.write_order as u64)),
-            ("offsetSectors", CborValue::Unsigned(self.offset_sectors)),
-            (
-                "sourceMember",
-                match &self.source_member {
-                    Some(member) => CborValue::text(member.clone()),
-                    None => CborValue::Null,
-                },
-            ),
-            ("verification", self.verification.to_cbor()),
-        ])
+        crate::cbor_map! {
+            "partition" => self.partition,
+            "writeOrder" => self.write_order,
+            "offsetSectors" => self.offset_sectors,
+            "sourceMember" => self.source_member,
+            "verification" => self.verification,
+        }
     }
 }
 
@@ -364,8 +245,6 @@ impl CanonicalCbor for AllowedTarget {
 pub struct RecoveryDeclaration {
     pub supports_complete_overwrite: bool,
     pub version: Version,
-    /// Effects the recovery recipe is proven to cover. A possible effect
-    /// outside this set makes recovery ineligible rather than best-effort.
     pub covered_effects: Vec<OpaqueId>,
     pub unsupported_states: Vec<String>,
 }
@@ -383,26 +262,12 @@ impl RecoveryDeclaration {
 
 impl CanonicalCbor for RecoveryDeclaration {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            (
-                "supportsCompleteOverwrite",
-                CborValue::Bool(self.supports_complete_overwrite),
-            ),
-            ("version", self.version.to_cbor()),
-            (
-                "coveredEffects",
-                CborValue::array(self.covered_effects.iter().map(|e| e.to_cbor()).collect()),
-            ),
-            (
-                "unsupportedStates",
-                CborValue::array(
-                    self.unsupported_states
-                        .iter()
-                        .map(|state| CborValue::text(state.clone()))
-                        .collect(),
-                ),
-            ),
-        ])
+        crate::cbor_map! {
+            "supportsCompleteOverwrite" => self.supports_complete_overwrite,
+            "version" => self.version,
+            "coveredEffects" => self.covered_effects,
+            "unsupportedStates" => self.unsupported_states,
+        }
     }
 }
 
@@ -417,17 +282,8 @@ pub struct DeviceProfile {
     pub hardware_revisions: HardwareRevisionPolicy,
     pub providers: Vec<ProviderCombination>,
     pub artifact_formats: Vec<OpaqueId>,
-    /// Members a compatible artifact carries that the container format cannot
-    /// classify and that are execution-irrelevant.
-    ///
-    /// The format parser reports such a member as unclassified, which is an
-    /// execution-relevant unknown — it will not guess. Discharging that unknown
-    /// is a device fact, so it lives here, where it is reviewed and enters the
-    /// profile digest (architecture.md 10.4).
     pub known_metadata_members: Vec<String>,
     pub modes: Vec<ModeDeclaration>,
-    /// Measured USB identities that indicate a mode. Empty means no identity
-    /// has been measured, and a USB transport can then recognize nothing.
     pub usb_identities: Vec<UsbModeIdentity>,
     pub mode_transitions: Vec<ModeTransition>,
     pub storage: StorageDeclaration,
@@ -441,70 +297,27 @@ pub struct DeviceProfile {
 
 impl CanonicalCbor for DeviceProfile {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            (
-                "schemaVersion",
-                CborValue::text(self.schema_version.clone()),
-            ),
-            ("id", self.id.to_cbor()),
-            ("version", self.version.to_cbor()),
-            (
-                "productModels",
-                CborValue::array(
-                    self.product_models
-                        .iter()
-                        .map(|model| CborValue::text(model.clone()))
-                        .collect(),
-                ),
-            ),
-            ("soc", self.soc.to_cbor()),
-            ("hardwareRevisions", self.hardware_revisions.to_cbor()),
-            (
-                "providers",
-                CborValue::array(self.providers.iter().map(|p| p.to_cbor()).collect()),
-            ),
-            (
-                "artifactFormats",
-                CborValue::array(self.artifact_formats.iter().map(|f| f.to_cbor()).collect()),
-            ),
-            (
-                "knownMetadataMembers",
-                CborValue::array(
-                    self.known_metadata_members
-                        .iter()
-                        .map(|member| CborValue::text(member.clone()))
-                        .collect(),
-                ),
-            ),
-            (
-                "modes",
-                CborValue::array(self.modes.iter().map(|m| m.to_cbor()).collect()),
-            ),
-            (
-                "usbIdentities",
-                CborValue::array(self.usb_identities.iter().map(|i| i.to_cbor()).collect()),
-            ),
-            (
-                "modeTransitions",
-                CborValue::array(self.mode_transitions.iter().map(|t| t.to_cbor()).collect()),
-            ),
-            ("storage", self.storage.to_cbor()),
-            ("readDomain", self.read_domain.to_cbor()),
-            (
-                "allowedTargets",
-                CborValue::array(self.allowed_targets.iter().map(|t| t.to_cbor()).collect()),
-            ),
-            (
-                "protectedTargets",
-                CborValue::array(self.protected_targets.iter().map(|t| t.to_cbor()).collect()),
-            ),
-            ("dataImpact", self.data_impact.to_cbor()),
-            ("recovery", self.recovery.to_cbor()),
-            (
-                "evidenceRefs",
-                CborValue::array(self.evidence_refs.iter().map(|e| e.to_cbor()).collect()),
-            ),
-        ])
+        crate::cbor_map! {
+            "schemaVersion" => self.schema_version,
+            "id" => self.id,
+            "version" => self.version,
+            "productModels" => self.product_models,
+            "soc" => self.soc,
+            "hardwareRevisions" => self.hardware_revisions,
+            "providers" => self.providers,
+            "artifactFormats" => self.artifact_formats,
+            "knownMetadataMembers" => self.known_metadata_members,
+            "modes" => self.modes,
+            "usbIdentities" => self.usb_identities,
+            "modeTransitions" => self.mode_transitions,
+            "storage" => self.storage,
+            "readDomain" => self.read_domain,
+            "allowedTargets" => self.allowed_targets,
+            "protectedTargets" => self.protected_targets,
+            "dataImpact" => self.data_impact,
+            "recovery" => self.recovery,
+            "evidenceRefs" => self.evidence_refs,
+        }
     }
 }
 
@@ -1006,24 +819,48 @@ fn unsigned(value: &YamlValue, key: &str, path: &str) -> Result<u64, ProfileErro
 
 /// Accepts decimal, `0x` hex and `_` digit separators.
 fn parse_number(text: &str) -> Option<u64> {
-    let cleaned: String = text.chars().filter(|c| *c != '_').collect();
-    if let Some(hex) = cleaned
-        .strip_prefix("0x")
-        .or_else(|| cleaned.strip_prefix("0X"))
-    {
-        u64::from_str_radix(hex, 16).ok()
+    if text.starts_with('+') {
+        return None;
+    }
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        let cleaned: String = hex.chars().filter(|c| *c != '_').collect();
+        if cleaned.is_empty() || cleaned.starts_with('+') {
+            return None;
+        }
+        u64::from_str_radix(&cleaned, 16).ok()
     } else {
+        let cleaned: String = text.chars().filter(|c| *c != '_').collect();
+        if cleaned.is_empty() || cleaned.starts_with('+') {
+            return None;
+        }
         cleaned.parse().ok()
     }
 }
 
-fn data_impact_state(text: &str) -> Option<DataImpactState> {
-    match text {
-        "preserved" => Some(DataImpactState::Preserved),
-        "overwritten" => Some(DataImpactState::Overwritten),
-        "unknown" => Some(DataImpactState::Unknown),
-        _ => None,
+fn optional_scalar_list<'a>(
+    block: &'a YamlValue,
+    key: &str,
+    path: &str,
+) -> Result<Vec<&'a str>, ProfileError> {
+    match block.get(key) {
+        None | Some(YamlValue::Null) => Ok(Vec::new()),
+        Some(value) => {
+            let items = value
+                .as_sequence()
+                .ok_or_else(|| bad(path, "expected sequence"))?;
+            items
+                .iter()
+                .map(|item| {
+                    item.as_scalar()
+                        .ok_or_else(|| bad(path, "expected scalar item"))
+                })
+                .collect()
+        }
     }
+}
+
+fn narrow<T: TryFrom<u64>>(value: u64, path: &str) -> Result<T, ProfileError> {
+    T::try_from(value).map_err(|_| bad(path, format!("value {value} is out of range")))
 }
 
 /// Loads and validates a profile document.
@@ -1044,15 +881,17 @@ pub fn load(source: &str) -> Result<DeviceProfile, ProfileError> {
     let id = identifier(profile_block, "id", "profile.id")?;
     let version = Version::parse(scalar(profile_block, "profile.version")?)
         .ok_or_else(|| bad("profile.version", "expected major.minor.patch"))?;
-    let expected_digest = match profile_block
-        .get("expectedDigest")
-        .and_then(YamlValue::as_scalar)
-    {
-        Some(text) => Some(
-            Sha256Digest::parse_hex(text.strip_prefix("sha256:").unwrap_or(text))
-                .map_err(|error| bad("profile.expectedDigest", error.to_string()))?,
-        ),
-        None => None,
+    let expected_digest = match profile_block.get("expectedDigest") {
+        None | Some(YamlValue::Null) => None,
+        Some(value) => {
+            let text = value
+                .as_scalar()
+                .ok_or_else(|| bad("profile.expectedDigest", "expected scalar digest"))?;
+            Some(
+                Sha256Digest::parse_hex(text.strip_prefix("sha256:").unwrap_or(text))
+                    .map_err(|error| bad("profile.expectedDigest", error.to_string()))?,
+            )
+        }
     };
 
     let identity_block = document
@@ -1124,6 +963,12 @@ pub fn load(source: &str) -> Result<DeviceProfile, ProfileError> {
             .and_then(YamlValue::as_scalar)
             .and_then(Version::parse)
             .ok_or_else(|| missing("providers[].maximumVersionExclusive"))?;
+        if minimum >= maximum {
+            return Err(bad(
+                "providers[].minimumVersion",
+                "minimumVersion must be strictly less than maximumVersionExclusive",
+            ));
+        }
         providers.push(ProviderCombination {
             provider_id: identifier(entry, "id", "providers[].id")?,
             backend: identifier(entry, "backend", "providers[].backend")?,
@@ -1132,27 +977,31 @@ pub fn load(source: &str) -> Result<DeviceProfile, ProfileError> {
         });
     }
 
-    let artifact_formats = document
+    let artifact_compat = document
         .get("artifactCompatibility")
-        .and_then(|block| block.get("formats"))
+        .ok_or_else(|| missing("artifactCompatibility"))?;
+    let artifact_formats = artifact_compat
+        .get("formats")
         .and_then(YamlValue::as_sequence)
         .ok_or_else(|| missing("artifactCompatibility.formats"))?
         .iter()
-        .filter_map(|value| value.as_scalar())
-        .map(|text| {
+        .map(|value| {
+            let text = value
+                .as_scalar()
+                .ok_or_else(|| bad("artifactCompatibility.formats", "expected scalar"))?;
             OpaqueId::new(text)
                 .map_err(|error| bad("artifactCompatibility.formats", error.to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let known_metadata_members = document
-        .get("artifactCompatibility")
-        .and_then(|block| block.get("knownMetadataMembers"))
-        .and_then(YamlValue::as_sequence)
-        .unwrap_or(&[])
-        .iter()
-        .filter_map(|value| value.as_scalar().map(str::to_string))
-        .collect::<Vec<_>>();
+    let known_metadata_members = optional_scalar_list(
+        artifact_compat,
+        "knownMetadataMembers",
+        "artifactCompatibility.knownMetadataMembers",
+    )?
+    .into_iter()
+    .map(str::to_string)
+    .collect::<Vec<_>>();
 
     let mut modes = Vec::new();
     for entry in document
@@ -1162,16 +1011,12 @@ pub fn load(source: &str) -> Result<DeviceProfile, ProfileError> {
     {
         let id = DeviceMode::new(scalar(entry, "modes[].id")?)
             .map_err(|error| bad("modes[].id", error.to_string()))?;
-        let aliases = match entry.get("aliases").and_then(YamlValue::as_sequence) {
-            Some(items) => items
-                .iter()
-                .filter_map(|value| value.as_scalar())
-                .map(|text| {
-                    DeviceMode::new(text).map_err(|error| bad("modes[].aliases", error.to_string()))
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            None => Vec::new(),
-        };
+        let aliases = optional_scalar_list(entry, "aliases", "modes[].aliases")?
+            .into_iter()
+            .map(|text| {
+                DeviceMode::new(text).map_err(|error| bad("modes[].aliases", error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         modes.push(ModeDeclaration { id, aliases });
     }
 
@@ -1185,8 +1030,14 @@ pub fn load(source: &str) -> Result<DeviceProfile, ProfileError> {
             .map_err(|error| bad("usbIdentities[].mode", error.to_string()))?;
         usb_identities.push(UsbModeIdentity {
             mode,
-            vendor_id: unsigned(entry, "vendorId", "usbIdentities[].vendorId")? as u16,
-            product_id: unsigned(entry, "productId", "usbIdentities[].productId")? as u16,
+            vendor_id: narrow(
+                unsigned(entry, "vendorId", "usbIdentities[].vendorId")?,
+                "usbIdentities[].vendorId",
+            )?,
+            product_id: narrow(
+                unsigned(entry, "productId", "usbIdentities[].productId")?,
+                "usbIdentities[].productId",
+            )?,
             evidence_ref: identifier(entry, "evidenceRef", "usbIdentities[].evidenceRef")?,
         });
     }
@@ -1254,7 +1105,8 @@ pub fn load(source: &str) -> Result<DeviceProfile, ProfileError> {
             "logicalBlockSize",
             "storage.logicalBlockSize",
         )?
-        .map(|size| size as u32),
+        .map(|size| narrow(size, "storage.logicalBlockSize"))
+        .transpose()?,
     };
 
     let read_block = document
@@ -1282,7 +1134,8 @@ pub fn load(source: &str) -> Result<DeviceProfile, ProfileError> {
             "erasedMediumFiller",
             "readDomain.erasedMediumFiller",
         )?
-        .map(|byte| byte as u8),
+        .map(|byte| narrow(byte, "readDomain.erasedMediumFiller"))
+        .transpose()?,
     };
 
     let mut allowed_targets = Vec::new();
@@ -1300,7 +1153,10 @@ pub fn load(source: &str) -> Result<DeviceProfile, ProfileError> {
         allowed_targets.push(AllowedTarget {
             partition: PartitionId::new(scalar(entry, "allowedTargets[].partition")?)
                 .map_err(|error| bad("allowedTargets[].partition", error.to_string()))?,
-            write_order: unsigned(entry, "writeOrder", "allowedTargets[].writeOrder")? as u32,
+            write_order: narrow(
+                unsigned(entry, "writeOrder", "allowedTargets[].writeOrder")?,
+                "allowedTargets[].writeOrder",
+            )?,
             offset_sectors: unsigned(entry, "offsetSectors", "allowedTargets[].offsetSectors")?,
             source_member: entry
                 .get("sourceMember")
@@ -1333,31 +1189,24 @@ pub fn load(source: &str) -> Result<DeviceProfile, ProfileError> {
         });
     }
 
-    let protected_targets = document
-        .get("protectedTargets")
-        .and_then(YamlValue::as_sequence)
-        .unwrap_or(&[])
-        .iter()
-        .filter_map(|value| value.as_scalar())
-        .map(|text| {
-            PartitionId::new(text).map_err(|error| bad("protectedTargets", error.to_string()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let protected_targets =
+        optional_scalar_list(&document, "protectedTargets", "protectedTargets")?
+            .into_iter()
+            .map(|text| {
+                PartitionId::new(text).map_err(|error| bad("protectedTargets", error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
     let impact_block = document
         .get("dataImpact")
         .ok_or_else(|| missing("dataImpact"))?;
     let axis = |key: &str| -> Result<DataImpactState, ProfileError> {
+        let path = format!("dataImpact.{key}");
         let text = impact_block
             .get(key)
             .and_then(YamlValue::as_scalar)
-            .ok_or_else(|| missing(&format!("dataImpact.{key}")))?;
-        data_impact_state(text).ok_or_else(|| {
-            bad(
-                &format!("dataImpact.{key}"),
-                format!("unknown state {text:?}"),
-            )
-        })
+            .ok_or_else(|| missing(&path))?;
+        DataImpactState::parse(text).ok_or_else(|| bad(&path, format!("unknown state {text:?}")))
     };
     let data_impact = DataImpact {
         userdata: axis("userdata")?,
@@ -1380,33 +1229,30 @@ pub fn load(source: &str) -> Result<DeviceProfile, ProfileError> {
                 .and_then(YamlValue::as_scalar)
                 .and_then(Version::parse)
                 .ok_or_else(|| missing("recovery.version"))?,
-            covered_effects: block
-                .get("coveredEffects")
-                .and_then(YamlValue::as_sequence)
-                .unwrap_or(&[])
-                .iter()
-                .filter_map(|value| value.as_scalar())
-                .map(|text| {
-                    OpaqueId::new(text)
-                        .map_err(|error| bad("recovery.coveredEffects", error.to_string()))
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            unsupported_states: block
-                .get("unsupportedStates")
-                .and_then(YamlValue::as_sequence)
-                .unwrap_or(&[])
-                .iter()
-                .filter_map(|value| value.as_scalar().map(str::to_string))
-                .collect(),
+            covered_effects: optional_scalar_list(
+                block,
+                "coveredEffects",
+                "recovery.coveredEffects",
+            )?
+            .into_iter()
+            .map(|text| {
+                OpaqueId::new(text)
+                    .map_err(|error| bad("recovery.coveredEffects", error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+            unsupported_states: optional_scalar_list(
+                block,
+                "unsupportedStates",
+                "recovery.unsupportedStates",
+            )?
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
         },
     };
 
-    let evidence_refs = document
-        .get("evidenceRefs")
-        .and_then(YamlValue::as_sequence)
-        .unwrap_or(&[])
-        .iter()
-        .filter_map(|value| value.as_scalar())
+    let evidence_refs = optional_scalar_list(&document, "evidenceRefs", "evidenceRefs")?
+        .into_iter()
         .map(|text| OpaqueId::new(text).map_err(|error| bad("evidenceRefs", error.to_string())))
         .collect::<Result<Vec<_>, _>>()?;
 

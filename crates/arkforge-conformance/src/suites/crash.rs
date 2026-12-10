@@ -67,13 +67,7 @@ fn disposition_json(disposition: &CrashDisposition) -> Json {
         CrashDisposition::ReplayFromCheckpoint => ("replayFromCheckpoint", None, None),
         CrashDisposition::Concluded(state) => ("concluded", None, Some(state.as_str())),
     };
-    let mut json = Json::object(vec![
-        ("row", Json::str(row)),
-        (
-            "permitsExternalEffect",
-            Json::Bool(disposition.permits_external_effect()),
-        ),
-    ]);
+    let mut json = crate::jobj! {"row" => row, "permitsExternalEffect" => disposition.permits_external_effect()};
     if let Some(permit) = permit {
         json.push("permitId", Json::str(permit));
     }
@@ -93,13 +87,8 @@ fn permit_disposition_json(disposition: &PermitDisposition) -> Json {
             ("consumed", Some(receipt_digest.clone()))
         }
     };
-    let mut json = Json::object(vec![
-        ("disposition", Json::str(name)),
-        (
-            "permitsDispatch",
-            Json::Bool(disposition.permits_dispatch()),
-        ),
-    ]);
+    let mut json =
+        crate::jobj! {"disposition" => name, "permitsDispatch" => disposition.permits_dispatch()};
     if let Some(receipt) = receipt {
         json.push("receiptDigest", Json::str(receipt));
     }
@@ -341,14 +330,18 @@ pub fn populate(tree: &mut Tree) {
         ),
     ];
 
-    for (index, (title, requirements, steps)) in cases.iter().enumerate() {
+    let emit_derive_case = |tree: &mut Tree,
+                            number: u32,
+                            title: &str,
+                            requirements: &[&'static str],
+                            steps: &[Step]| {
         let journal = build(steps);
         let disposition = CrashDisposition::derive(&journal, "JOB-1");
         let ledger = PermitLedger::from_journal(&journal);
         let ledger_json: Vec<Json> = ledger
             .iter()
             .map(|(permit, disposition)| {
-                let mut json = Json::object(vec![("permitId", Json::str(permit.clone()))]);
+                let mut json = crate::jobj! {"permitId" => permit.clone()};
                 if let Json::Object(entries) = permit_disposition_json(disposition) {
                     for (k, v) in entries {
                         json.push(&k, v);
@@ -360,23 +353,16 @@ pub fn populate(tree: &mut Tree) {
         let unresolved: Vec<String> = ledger.unresolved().into_iter().cloned().collect();
 
         let records: Vec<Json> = steps
-            .iter()
-            .map(|s| {
-                Json::object(vec![
-                    ("subject", Json::str(s.subject)),
-                    ("kind", Json::str(s.kind.as_str())),
-                    (
-                        "facts",
-                        Json::Object(
-                            s.facts
-                                .iter()
-                                .map(|(k, v)| ((*k).to_string(), Json::str(*v)))
-                                .collect(),
-                        ),
-                    ),
-                ])
-            })
-            .collect();
+                .iter()
+                .map(|s| {
+                    crate::jobj!{"subject" => s.subject, "kind" => s.kind.as_str(), "facts" => Json::Object(
+                                s.facts
+                                    .iter()
+                                    .map(|(k, v)| ((*k).to_string(), Json::str(*v)))
+                                    .collect(),
+                            )}
+                })
+                .collect();
         let bytes: Vec<u8> = journal
             .records()
             .iter()
@@ -389,60 +375,97 @@ pub fn populate(tree: &mut Tree) {
             .collect();
 
         tree.case(
-            &Case {
-                id: case_id("CRASH", index as u32 + 1),
-                suite: SUITE,
-                title: title.to_string(),
-                requirements: {
-                    let mut r = vec!["AF-CRASH-002", "AF-AUTH-P-001"];
-                    r.extend(requirements.iter().copied());
-                    r
+                &Case {
+                    id: case_id("CRASH", number),
+                    suite: SUITE,
+                    title: title.to_string(),
+                    requirements: {
+                        let mut r = vec!["AF-CRASH-002", "AF-AUTH-P-001"];
+                        r.extend(requirements.iter().copied());
+                        r
+                    },
+                    kind: "derive",
+                    description: "Replay the records with the supplied subject (atEpochMs \
+                                  1010, 1020, …; jobRevision 1), then \
+                                  derive the crash disposition for job JOB-1 and the permit \
+                                  ledger. `journal-frames.bin` holds the same records framed \
+                                  as on disk, without the file magic."
+                        .to_string(),
+                    input: crate::jobj!{"jobId" => "JOB-1", "records" => Json::Array(records)},
+                    expected: crate::jobj!{"crashDisposition" => disposition_json(&disposition), "permitLedger" => Json::Array(ledger_json), "unresolvedPermits" => Json::strs(unresolved)},
                 },
-                kind: "derive",
-                description: "Replay the records with the supplied subject (atEpochMs \
-                              1010, 1020, …; jobRevision 1), then \
-                              derive the crash disposition for job JOB-1 and the permit \
-                              ledger. `journal-frames.bin` holds the same records framed \
-                              as on disk, without the file magic."
-                    .to_string(),
-                input: Json::object(vec![
-                    ("jobId", Json::str("JOB-1")),
-                    ("records", Json::Array(records)),
-                ]),
-                expected: Json::object(vec![
-                    ("crashDisposition", disposition_json(&disposition)),
-                    ("permitLedger", Json::Array(ledger_json)),
-                    ("unresolvedPermits", Json::strs(unresolved)),
-                ]),
-            },
-            vec![("journal-frames.bin", bytes)],
-        );
+                vec![("journal-frames.bin", bytes)],
+            );
+    };
+
+    for (index, (title, requirements, steps)) in cases.iter().enumerate() {
+        emit_derive_case(tree, index as u32 + 1, title, requirements, steps);
     }
 
     // The terminal-state vocabulary the OutcomeClassified fact may carry.
+    let terminal_case_number = cases.len() as u32 + 1;
     tree.case(
         &Case {
-            id: case_id("CRASH", cases.len() as u32 + 1),
+            id: case_id("CRASH", terminal_case_number),
             suite: SUITE,
             title: "terminal outcomes an outcomeClassified record may name".to_string(),
             requirements: vec!["AF-CRASH-R-007"],
             kind: "table",
             description: "Only these `outcome` fact values conclude a job on replay.".to_string(),
-            input: Json::object(vec![]),
-            expected: Json::object(vec![(
-                "terminal",
-                Json::strs(
-                    [
-                        JobState::Succeeded,
-                        JobState::ConfirmedFailed,
-                        JobState::CancelledSafe,
-                        JobState::RecoveryAssessable,
-                    ]
-                    .iter()
-                    .map(|s| s.as_str()),
-                ),
-            )]),
+            input: crate::jobj! {},
+            expected: crate::jobj! {"terminal" => Json::strs(
+                [
+                    JobState::Succeeded,
+                    JobState::ConfirmedFailed,
+                    JobState::CancelledSafe,
+                    JobState::RecoveryAssessable,
+                ]
+                .iter()
+                .map(|s| s.as_str()),
+            )},
         },
         Vec::new(),
     );
+
+    // Additional crash-derivation safety cases appended after AF-CONF-CRASH-021
+    // to preserve existing case numbering (AUTHORING.md §2).
+    let extra_cases: Vec<(&str, Vec<&str>, Vec<Step>)> = vec![
+        (
+            "two permits: an earlier unresolved permit is never masked by a later permit",
+            vec!["AF-CRASH-R-004", "AF-CRASH-R-008"],
+            vec![
+                created(),
+                accepted(),
+                intent(),
+                step(
+                    JournalRecordKind::StepPermitAccepted,
+                    &[j1, ("stepId", "STEP-2"), ("permitId", "PERMIT-2")],
+                ),
+            ],
+        ),
+        (
+            "checkpoint recorded before receipt: out-of-order journal fails closed to outcomeUnknown",
+            vec!["AF-CRASH-R-004", "AF-CRASH-R-006"],
+            vec![
+                created(),
+                accepted(),
+                intent(),
+                consuming(),
+                dispatched(),
+                checkpointed(),
+                receipt(),
+                consumed(),
+            ],
+        ),
+    ];
+
+    for (offset, (title, requirements, steps)) in extra_cases.iter().enumerate() {
+        emit_derive_case(
+            tree,
+            terminal_case_number + 1 + offset as u32,
+            title,
+            requirements,
+            steps,
+        );
+    }
 }

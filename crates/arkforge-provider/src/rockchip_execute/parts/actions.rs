@@ -62,44 +62,26 @@ impl StoredAction {
     /// write is an error, because the alternative is executing a half-understood
     /// instruction against a device.
     pub fn decode(record: &PrivateActionRecord) -> Result<StoredAction, ExecutionError> {
-        let CborValue::Map(entries) = &record.body else {
-            return Err(ExecutionError::ActionUndecodable(
-                "body is not a map".into(),
-            ));
+        let map = arkforge_core::CborMap::from_value(&record.body)
+            .ok_or_else(|| ExecutionError::ActionUndecodable("body is not a map".into()))?;
+        let text = |name: &str| {
+            map.text(name).map(str::to_owned).ok_or_else(|| {
+                ExecutionError::ActionUndecodable(format!("field {name:?} is missing or not text"))
+            })
         };
-        let field = |name: &str| -> Option<&CborValue> {
-            entries
-                .iter()
-                .find(|(key, _)| matches!(key, CborValue::Text(text) if text == name))
-                .map(|(_, value)| value)
-        };
-        let text = |name: &str| -> Result<String, ExecutionError> {
-            match field(name) {
-                Some(CborValue::Text(value)) => Ok(value.clone()),
-                _ => Err(ExecutionError::ActionUndecodable(format!(
-                    "field {name:?} is missing or not text"
-                ))),
-            }
-        };
-        let unsigned = |name: &str| -> Result<u64, ExecutionError> {
-            match field(name) {
-                Some(CborValue::Unsigned(value)) => Ok(*value),
-                _ => Err(ExecutionError::ActionUndecodable(format!(
+        let unsigned = |name: &str| {
+            map.u64(name).ok_or_else(|| {
+                ExecutionError::ActionUndecodable(format!(
                     "field {name:?} is missing or not an unsigned integer"
-                ))),
-            }
+                ))
+            })
         };
-        let digest = |name: &str| -> Result<Sha256Digest, ExecutionError> {
-            match field(name) {
-                Some(CborValue::Bytes(bytes)) if bytes.len() == 32 => {
-                    let mut array = [0u8; 32];
-                    array.copy_from_slice(bytes);
-                    Ok(Sha256Digest::from_bytes(array))
-                }
-                _ => Err(ExecutionError::ActionUndecodable(format!(
+        let digest = |name: &str| {
+            map.digest(name).ok_or_else(|| {
+                ExecutionError::ActionUndecodable(format!(
                     "field {name:?} is missing or not a 32-byte digest"
-                ))),
-            }
+                ))
+            })
         };
 
         match text("action")?.as_str() {
@@ -109,24 +91,22 @@ impl StoredAction {
             }),
             "verify-hdc-postflight" => Ok(StoredAction::ManagedControl {
                 control_action: text("controlAction")?,
-                expect: match field("expect") {
-                    Some(CborValue::Map(pairs)) => pairs
-                        .iter()
-                        .map(|(key, value)| match (key, value) {
-                            (CborValue::Text(key), CborValue::Text(value)) => {
-                                Ok((key.clone(), value.clone()))
-                            }
-                            _ => Err(ExecutionError::ActionUndecodable(
-                                "expect holds a non-text entry".into(),
-                            )),
-                        })
-                        .collect::<Result<Vec<_>, _>>()?,
-                    _ => {
-                        return Err(ExecutionError::ActionUndecodable(
+                expect: map
+                    .map("expect")
+                    .ok_or_else(|| {
+                        ExecutionError::ActionUndecodable(
                             "verify-hdc-postflight carries no expect map".into(),
-                        ));
-                    }
-                },
+                        )
+                    })?
+                    .entries()
+                    .iter()
+                    .map(|(k, v)| match (k, v) {
+                        (CborValue::Text(k), CborValue::Text(v)) => Ok((k.clone(), v.clone())),
+                        _ => Err(ExecutionError::ActionUndecodable(
+                            "expect holds a non-text entry".into(),
+                        )),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
             }),
             "probe-loader" => Ok(StoredAction::ProbeLoader),
             "validate-partition-table" => Ok(StoredAction::ValidatePartitionTable {
@@ -141,7 +121,7 @@ impl StoredAction {
                 partition: text("partition")?,
                 begin_sector: unsigned("beginSector")?,
                 max_strength_when_readable: parse_strength(&text("maxStrengthWhenReadable")?)?,
-                erased_medium_filler: match field("erasedMediumFiller") {
+                erased_medium_filler: match map.get("erasedMediumFiller") {
                     Some(CborValue::Unsigned(byte)) if *byte <= 0xFF => Some(*byte as u8),
                     Some(CborValue::Null) => None,
                     _ => {
@@ -161,15 +141,9 @@ impl StoredAction {
 }
 
 pub(super) fn parse_strength(text: &str) -> Result<VerificationStrength, ExecutionError> {
-    match text {
-        "fullHash" => Ok(VerificationStrength::FullHash),
-        "sampledRanges" => Ok(VerificationStrength::SampledRanges),
-        "prefixHash" => Ok(VerificationStrength::PrefixHash),
-        "semanticOnly" => Ok(VerificationStrength::SemanticOnly),
-        other => Err(ExecutionError::ActionUndecodable(format!(
-            "unknown verification strength {other:?}"
-        ))),
-    }
+    VerificationStrength::parse(text).ok_or_else(|| {
+        ExecutionError::ActionUndecodable(format!("unknown verification strength {text:?}"))
+    })
 }
 
 /// What executing one action produced.

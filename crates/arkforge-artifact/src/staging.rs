@@ -20,10 +20,10 @@
 use crate::inflate::GzipReader;
 use crate::manifest::ArtifactManifest;
 use crate::tar::{ArchiveError, TarReader};
-use arkforge_core::digest::{Sha256, Sha256Digest};
+use arkforge_core::digest::Sha256Digest;
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// One member, extracted and verified.
@@ -54,12 +54,23 @@ pub fn stage_members<R: Read>(
     wanted: &BTreeSet<String>,
     directory: &Path,
 ) -> Result<StagingReport, StagingError> {
+    let mut expected = BTreeMap::new();
     for name in wanted {
-        if manifest.member(name).is_none() {
+        let Some(member) = manifest.member(name) else {
             return Err(StagingError::NotInManifest(name.clone()));
-        }
+        };
+        expected.insert(name.clone(), (member.size_bytes, member.sha256));
     }
+    stage_members_expected(source, &expected, directory)
+}
 
+/// Single-pass extraction verifying every wanted member directly against its
+/// sealed `(size_bytes, sha256)` expectation without a separate `inspect` pass.
+pub fn stage_members_expected<R: Read>(
+    source: R,
+    expected: &BTreeMap<String, (u64, Sha256Digest)>,
+    directory: &Path,
+) -> Result<StagingReport, StagingError> {
     let gzip = GzipReader::new(source)
         .map_err(|error| StagingError::Archive(ArchiveError::ArchiveInvalid(error.to_string())))?;
     let mut reader = TarReader::new(gzip);
@@ -67,14 +78,13 @@ pub fn stage_members<R: Read>(
     let mut bytes_written = 0u64;
 
     while let Some(header) = reader.next_member().map_err(StagingError::Archive)? {
-        if !wanted.contains(&header.path) {
-            // Still read the body: the stream is sequential, and skipping means
-            // consuming, not seeking.
+        let Some(&(expected_bytes, expected_sha256)) = expected.get(&header.path) else {
+            // Still consume the body sequentially, without hashing unwanted members.
             reader
-                .read_member_body(&header, |_| {})
+                .skip_member_body(&header)
                 .map_err(StagingError::Archive)?;
             continue;
-        }
+        };
 
         let path = directory.join(&header.path);
         // The tar reader has already refused absolute paths, `..`, links and
@@ -84,48 +94,61 @@ pub fn stage_members<R: Read>(
             return Err(StagingError::NameEscapesDirectory(header.path.clone()));
         }
 
-        let mut file = std::fs::File::create(&path)
+        let raw_file = std::fs::File::create(&path)
             .map_err(|error| StagingError::Io(format!("{}: {error}", path.display())))?;
-        let mut hasher = Sha256::new();
+        let mut writer = BufWriter::with_capacity(256 * 1024, raw_file);
         let mut written = 0u64;
         let mut write_error: Option<String> = None;
 
+        // `read_member_body` hashes the exact slices it passes to the sink.
         let observation = reader
             .read_member_body(&header, |chunk| {
                 if write_error.is_some() {
                     return;
                 }
-                if let Err(error) = file.write_all(chunk) {
+                if let Err(error) = writer.write_all(chunk) {
                     write_error = Some(format!("{}: {error}", path.display()));
                     return;
                 }
-                hasher.update(chunk);
                 written += chunk.len() as u64;
             })
-            .map_err(StagingError::Archive)?;
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&path);
+                StagingError::Archive(error)
+            })?;
 
         if let Some(message) = write_error {
+            drop(writer);
+            let _ = std::fs::remove_file(&path);
             return Err(StagingError::Io(message));
         }
-        file.sync_all()
-            .map_err(|error| StagingError::Io(format!("{}: {error}", path.display())))?;
+        let file = match writer.into_inner() {
+            Ok(file) => file,
+            Err(error) => {
+                let message = format!("{}: {}", path.display(), error.error());
+                drop(error);
+                let _ = std::fs::remove_file(&path);
+                return Err(StagingError::Io(message));
+            }
+        };
+        if let Err(error) = file.sync_all() {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(StagingError::Io(format!("{}: {error}", path.display())));
+        }
         drop(file);
 
-        let digest = hasher.finalize();
-        let expected = manifest
-            .member(&header.path)
-            .expect("membership checked above");
-        if digest != expected.sha256 || written != expected.size_bytes {
+        let digest = observation.sha256;
+        if digest != expected_sha256 || written != expected_bytes {
+            let _ = std::fs::remove_file(&path);
             return Err(StagingError::MemberDisagrees {
                 member: header.path.clone(),
-                expected_sha256: expected.sha256,
+                expected_sha256,
                 observed_sha256: digest,
-                expected_bytes: expected.size_bytes,
+                expected_bytes,
                 observed_bytes: written,
             });
         }
-        // The tar reader's own observation is a third witness to the same bytes.
-        debug_assert_eq!(observation.sha256, digest);
 
         bytes_written += written;
         staged.insert(
@@ -139,8 +162,8 @@ pub fn stage_members<R: Read>(
         );
     }
 
-    let missing: Vec<String> = wanted
-        .iter()
+    let missing: Vec<String> = expected
+        .keys()
         .filter(|name| !staged.contains_key(*name))
         .cloned()
         .collect();

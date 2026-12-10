@@ -42,22 +42,12 @@ pub enum SessionKind {
     Controller,
 }
 
+wire_enum!(SessionKind {
+    Public = 1,
+    Controller = 2,
+});
+
 impl SessionKind {
-    pub fn wire_value(self) -> i32 {
-        match self {
-            SessionKind::Public => 1,
-            SessionKind::Controller => 2,
-        }
-    }
-
-    pub fn from_wire(value: i32) -> Option<Self> {
-        match value {
-            1 => Some(SessionKind::Public),
-            2 => Some(SessionKind::Controller),
-            _ => None,
-        }
-    }
-
     /// Whether this session may call `api` at all.
     ///
     /// This is the socket split from architecture.md 15.2/15.3, stated once.
@@ -65,13 +55,14 @@ impl SessionKind {
     /// separate question, answered by the execution gate.
     pub fn may_call(self, api: Api) -> bool {
         match api {
-            Api::InspectArtifact | Api::DiscoverDevices | Api::ProbeDevice => true,
-            // A public caller may ask for an assessment; the daemon returns an
-            // assessment to it regardless of what the provider could build.
-            Api::MaterializePlan => true,
-            Api::WatchJob | Api::GetRecoveryGuide | Api::GetJob | Api::ListJobs => true,
-            // Answering an admission is minting authority. A public caller
-            // that could submit a permit would be an authority nobody paired.
+            Api::InspectArtifact
+            | Api::DiscoverDevices
+            | Api::ProbeDevice
+            | Api::MaterializePlan
+            | Api::WatchJob
+            | Api::GetRecoveryGuide
+            | Api::GetJob
+            | Api::ListJobs => true,
             Api::ImportArtifact
             | Api::StartExecution
             | Api::CancelJob
@@ -108,69 +99,23 @@ pub enum Api {
     ListJobs,
 }
 
-impl Api {
-    pub const ALL: [Api; 15] = [
-        Api::ImportArtifact,
-        Api::InspectArtifact,
-        Api::DiscoverDevices,
-        Api::ProbeDevice,
-        Api::MaterializePlan,
-        Api::StartExecution,
-        Api::WatchJob,
-        Api::CancelJob,
-        Api::ReconcileJob,
-        Api::PlanSupersedingRecovery,
-        Api::GetRecoveryGuide,
-        Api::SubmitStepPermit,
-        Api::SubmitManagedControlReceipt,
-        Api::GetJob,
-        Api::ListJobs,
-    ];
-
-    pub fn wire_value(self) -> i32 {
-        match self {
-            Api::ImportArtifact => 1,
-            Api::InspectArtifact => 2,
-            Api::DiscoverDevices => 3,
-            Api::ProbeDevice => 4,
-            Api::MaterializePlan => 5,
-            Api::StartExecution => 6,
-            Api::WatchJob => 7,
-            Api::CancelJob => 8,
-            Api::ReconcileJob => 9,
-            Api::PlanSupersedingRecovery => 10,
-            Api::GetRecoveryGuide => 11,
-            Api::SubmitStepPermit => 12,
-            Api::SubmitManagedControlReceipt => 13,
-            Api::GetJob => 14,
-            Api::ListJobs => 15,
-        }
-    }
-
-    pub fn from_wire(value: i32) -> Option<Self> {
-        Api::ALL.into_iter().find(|api| api.wire_value() == value)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Api::ImportArtifact => "importArtifact",
-            Api::InspectArtifact => "inspectArtifact",
-            Api::DiscoverDevices => "discoverDevices",
-            Api::ProbeDevice => "probeDevice",
-            Api::MaterializePlan => "materializePlan",
-            Api::StartExecution => "startExecution",
-            Api::WatchJob => "watchJob",
-            Api::CancelJob => "cancelJob",
-            Api::ReconcileJob => "reconcileJob",
-            Api::PlanSupersedingRecovery => "planSupersedingRecovery",
-            Api::GetRecoveryGuide => "getRecoveryGuide",
-            Api::SubmitStepPermit => "submitStepPermit",
-            Api::SubmitManagedControlReceipt => "submitManagedControlReceipt",
-            Api::GetJob => "getJob",
-            Api::ListJobs => "listJobs",
-        }
-    }
-}
+wire_enum!(Api {
+    ImportArtifact = 1 => "importArtifact",
+    InspectArtifact = 2 => "inspectArtifact",
+    DiscoverDevices = 3 => "discoverDevices",
+    ProbeDevice = 4 => "probeDevice",
+    MaterializePlan = 5 => "materializePlan",
+    StartExecution = 6 => "startExecution",
+    WatchJob = 7 => "watchJob",
+    CancelJob = 8 => "cancelJob",
+    ReconcileJob = 9 => "reconcileJob",
+    PlanSupersedingRecovery = 10 => "planSupersedingRecovery",
+    GetRecoveryGuide = 11 => "getRecoveryGuide",
+    SubmitStepPermit = 12 => "submitStepPermit",
+    SubmitManagedControlReceipt = 13 => "submitManagedControlReceipt",
+    GetJob = 14 => "getJob",
+    ListJobs = 15 => "listJobs",
+});
 
 impl fmt::Display for Api {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

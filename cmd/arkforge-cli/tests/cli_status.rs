@@ -1,68 +1,18 @@
 //! Process-level contract for the aggregate `status` document and the
 //! whole-tree help index (WF-AC-01..03).
 
+mod common;
+
 use arkforge_artifact::fixture;
-use std::path::PathBuf;
-use std::process::{Command, Output};
+use common::{offline, stdout};
 
-struct TempRuntime {
-    root: PathBuf,
-}
-
-impl TempRuntime {
-    fn new(name: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("arkforge-cli-status-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        Self { root }
-    }
-
-    fn json(&self, arguments: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_arkforge"))
-            .arg("--runtime-dir")
-            .arg(&self.root)
-            .arg("--output")
-            .arg("json")
-            // These tests assert what happens with no runtime, so they must say
-            // they do not want one started for them.
-            .arg("--no-auto-start")
-            .args(arguments)
-            .output()
-            .expect("canonical arkforge CLI should start")
-    }
-
-    fn human(&self, arguments: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_arkforge"))
-            .arg("--runtime-dir")
-            .arg(&self.root)
-            .arg("--no-auto-start")
-            .args(arguments)
-            .output()
-            .expect("canonical arkforge CLI should start")
-    }
-}
-
-impl Drop for TempRuntime {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
-fn offline(arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_arkforge"))
-        .args(arguments)
-        .output()
-        .expect("canonical arkforge CLI should start")
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).unwrap()
+fn runtime(name: &str) -> common::TempRuntime {
+    common::runtime("status", name)
 }
 
 #[test]
 fn status_reports_unknown_empty_and_partial_sections_without_starting_a_runtime() {
-    let runtime = TempRuntime::new("sections");
+    let runtime = runtime("sections");
 
     let snapshot = runtime.json(&["status"]);
     assert!(snapshot.status.success(), "{snapshot:?}");
@@ -124,7 +74,7 @@ fn status_reports_unknown_empty_and_partial_sections_without_starting_a_runtime(
 
 #[test]
 fn status_reports_a_stored_artifact_as_a_completed_enumeration() {
-    let runtime = TempRuntime::new("artifacts");
+    let runtime = runtime("artifacts");
     let input = runtime.root.join("firmware.tar.gz");
     std::fs::write(&input, fixture::dayu200_archive()).unwrap();
     let imported = runtime.json(&["artifact", "import", "--file", input.to_str().unwrap()]);
@@ -293,7 +243,7 @@ fn device_list_absorbs_show_and_probe_behind_one_surface() {
     assert!(index.contains("\"name\":\"--deep\",\"type\":\"boolean\""));
     assert!(index.contains("identification block"));
 
-    let runtime = TempRuntime::new("device");
+    let runtime = runtime("device");
     let refused = runtime.json(&["device", "list", "--deep"]);
     assert_eq!(refused.status.code(), Some(5), "{refused:?}");
     assert!(stdout(&refused).contains("\"code\":\"DAEMON_UNAVAILABLE\""));

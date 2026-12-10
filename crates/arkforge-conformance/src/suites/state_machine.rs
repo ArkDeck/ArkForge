@@ -37,15 +37,7 @@ pub fn populate(tree: &mut Tree) {
                 .filter(|next| state.may_transition_to(**next))
                 .map(|next| next.as_str())
                 .collect();
-            Json::object(vec![
-                ("state", Json::str(state.as_str())),
-                ("terminal", Json::Bool(state.is_terminal())),
-                (
-                    "permitsExternalDispatch",
-                    Json::Bool(state.permits_external_dispatch()),
-                ),
-                ("successors", Json::strs(successors)),
-            ])
+            crate::jobj!{"state" => state.as_str(), "terminal" => state.is_terminal(), "permitsExternalDispatch" => state.permits_external_dispatch(), "successors" => Json::strs(successors)}
         })
         .collect();
 
@@ -75,19 +67,8 @@ pub fn populate(tree: &mut Tree) {
                           successors. No path leads from outcomeUnknown back to a \
                           state that can dispatch."
                 .to_string(),
-            input: Json::object(vec![(
-                "stateCount",
-                Json::Unsigned(ALL_STATES.len() as u64),
-            )]),
-            expected: Json::object(vec![
-                ("states", Json::Array(states)),
-                ("edgeCount", Json::Unsigned(edge_count)),
-                ("edges", Json::Array(matrix)),
-                (
-                    "onlyDispatchingState",
-                    Json::str(JobState::StepIntentDurable.as_str()),
-                ),
-            ]),
+            input: crate::jobj!{"stateCount" => ALL_STATES.len() as u64},
+            expected: crate::jobj!{"states" => Json::Array(states), "edgeCount" => Json::Unsigned(edge_count), "edges" => Json::Array(matrix), "onlyDispatchingState" => JobState::StepIntentDurable.as_str()},
         },
         Vec::new(),
     );
@@ -98,65 +79,35 @@ pub fn populate(tree: &mut Tree) {
             "no edge from outcomeUnknown reaches a dispatching state",
             "AF-ENG-005",
             vec!["AF-ENG-005"],
-            Json::object(vec![
-                ("from", Json::str("outcomeUnknown")),
-                (
-                    "forbiddenTargets",
-                    Json::strs([
-                        "preflight",
-                        "awaitingPermit",
-                        "stepIntentDurable",
-                        "dispatching",
-                    ]),
-                ),
-                (
-                    "allowedTargets",
-                    Json::strs(["reconciling", "recoveryAssessable"]),
-                ),
-            ]),
+            crate::jobj! {"from" => "outcomeUnknown", "forbiddenTargets" => Json::strs([
+                "preflight",
+                "awaitingPermit",
+                "stepIntentDurable",
+                "dispatching",
+            ]), "allowedTargets" => Json::strs(["reconciling", "recoveryAssessable"])},
         ),
         (
-            "reconciling may conclude but may not dispatch",
+            "reconciling may conclude but may not dispatch or loop back to outcomeUnknown",
             "AF-ENG-006",
             vec!["AF-ENG-006"],
-            Json::object(vec![
-                ("from", Json::str("reconciling")),
-                (
-                    "allowedTargets",
-                    Json::strs(["succeeded", "confirmedFailed", "outcomeUnknown"]),
-                ),
-                (
-                    "forbiddenTargets",
-                    Json::strs(["dispatching", "stepIntentDurable"]),
-                ),
-            ]),
+            crate::jobj! {"from" => "reconciling", "allowedTargets" => Json::strs(["succeeded", "confirmedFailed", "recoveryAssessable"]), "forbiddenTargets" => Json::strs(["dispatching", "stepIntentDurable", "outcomeUnknown"])},
         ),
         (
             "recoveryAssessable is terminal and is not success",
             "AF-ENG-007",
             vec!["AF-ENG-007"],
-            Json::object(vec![
-                ("state", Json::str("recoveryAssessable")),
-                ("terminal", Json::Bool(true)),
-                ("isSuccess", Json::Bool(false)),
-            ]),
+            crate::jobj! {"state" => "recoveryAssessable", "terminal" => true, "isSuccess" => false},
         ),
         (
             "cancel edges exist only at declared safe boundaries",
             "AF-ENG-008",
             vec!["AF-ENG-008"],
-            Json::object(vec![
-                (
-                    "statesWithCancelledSafeEdge",
-                    Json::strs(
-                        ALL_STATES
-                            .iter()
-                            .filter(|s| s.may_transition_to(JobState::CancelledSafe))
-                            .map(|s| s.as_str()),
-                    ),
-                ),
-                ("stepIntentDurableMayCancel", Json::Bool(false)),
-            ]),
+            crate::jobj! {"statesWithCancelledSafeEdge" => Json::strs(
+                ALL_STATES
+                    .iter()
+                    .filter(|s| s.may_transition_to(JobState::CancelledSafe))
+                    .map(|s| s.as_str()),
+            ), "stepIntentDurableMayCancel" => false, "dispatchingMayCancel" => false},
         ),
     ];
     for (index, (title, _, requirements, expected)) in invariants.into_iter().enumerate() {
@@ -169,7 +120,7 @@ pub fn populate(tree: &mut Tree) {
                 kind: "table",
                 description: "A named invariant over the edge set of AF-CONF-STATEMACHINE-001."
                     .to_string(),
-                input: Json::object(vec![]),
+                input: crate::jobj! {},
                 expected,
             },
             Vec::new(),

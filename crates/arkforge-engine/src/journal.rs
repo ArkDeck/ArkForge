@@ -9,7 +9,7 @@
 
 use arkforge_core::Sha256Digest;
 use arkforge_core::digest::{
-    CanonicalCbor, CborError, CborValue, Domain, decode_canonical, digest_canonical,
+    CanonicalCbor, CborError, CborMap, CborValue, Domain, decode_canonical, digest_canonical,
 };
 use arkforge_core::ids::OpaqueId;
 use core::fmt;
@@ -62,30 +62,36 @@ pub enum FsyncPolicy {
     Buffered,
 }
 
-impl FsyncPolicy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            FsyncPolicy::Durable => "durable",
-            FsyncPolicy::Buffered => "buffered",
-        }
-    }
+arkforge_core::string_enum!(FsyncPolicy {
+    Durable => "durable",
+    Buffered => "buffered",
+});
 
-    fn parse(text: &str) -> Option<Self> {
-        match text {
-            "durable" => Some(FsyncPolicy::Durable),
-            "buffered" => Some(FsyncPolicy::Buffered),
-            _ => None,
-        }
-    }
-}
+arkforge_core::string_enum!(JournalRecordKind {
+    PlanStored => "planStored",
+    JobCreated => "jobCreated",
+    LocalExecutorLeaseAcquired => "localExecutorLeaseAcquired",
+    PreflightObserved => "preflightObserved",
+    StepAdmissionRequested => "stepAdmissionRequested",
+    StepPermitAccepted => "stepPermitAccepted",
+    StepIntentRecorded => "stepIntentRecorded",
+    PermitConsuming => "permitConsuming",
+    ExternalDispatchStarted => "externalDispatchStarted",
+    TransportEvidenceRecorded => "transportEvidenceRecorded",
+    SemanticReceiptRecorded => "semanticReceiptRecorded",
+    PermitConsumed => "permitConsumed",
+    StepCheckpointed => "stepCheckpointed",
+    RebindObserved => "rebindObserved",
+    CancellationRequested => "cancellationRequested",
+    PostflightRecorded => "postflightRecorded",
+    OutcomeClassified => "outcomeClassified",
+    PossibleEffectSetRecorded => "possibleEffectSetRecorded",
+    RecoveryAssessmentPublished => "recoveryAssessmentPublished",
+    RecoveryGuidePublished => "recoveryGuidePublished",
+    ReadOnlyObservationRecorded => "readOnlyObservationRecorded",
+});
 
 impl JournalRecordKind {
-    /// The policy this kind demands.
-    ///
-    /// `Durable` covers every record whose loss would let ArkForge dispatch a
-    /// second time, or forget that it dispatched a first. `Buffered` covers
-    /// observations: a lost `PreflightObserved` costs an operator some context,
-    /// and costs the recovery reasoning nothing.
     pub fn fsync_policy(self) -> FsyncPolicy {
         use JournalRecordKind::*;
         match self {
@@ -94,26 +100,10 @@ impl JournalRecordKind {
             | TransportEvidenceRecorded
             | RebindObserved
             | ReadOnlyObservationRecorded => FsyncPolicy::Buffered,
-            PlanStored
-            | JobCreated
-            | LocalExecutorLeaseAcquired
-            | StepPermitAccepted
-            | StepIntentRecorded
-            | PermitConsuming
-            | ExternalDispatchStarted
-            | SemanticReceiptRecorded
-            | PermitConsumed
-            | StepCheckpointed
-            | CancellationRequested
-            | PostflightRecorded
-            | OutcomeClassified
-            | PossibleEffectSetRecorded
-            | RecoveryAssessmentPublished
-            | RecoveryGuidePublished => FsyncPolicy::Durable,
+            _ => FsyncPolicy::Durable,
         }
     }
 
-    /// Every kind, so exhaustiveness is testable rather than assumed.
     pub const ALL: [JournalRecordKind; 21] = [
         JournalRecordKind::PlanStored,
         JournalRecordKind::JobCreated,
@@ -137,38 +127,6 @@ impl JournalRecordKind {
         JournalRecordKind::RecoveryGuidePublished,
         JournalRecordKind::ReadOnlyObservationRecorded,
     ];
-
-    pub fn parse(text: &str) -> Option<Self> {
-        JournalRecordKind::ALL
-            .into_iter()
-            .find(|kind| kind.as_str() == text)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            JournalRecordKind::PlanStored => "planStored",
-            JournalRecordKind::JobCreated => "jobCreated",
-            JournalRecordKind::LocalExecutorLeaseAcquired => "localExecutorLeaseAcquired",
-            JournalRecordKind::PreflightObserved => "preflightObserved",
-            JournalRecordKind::StepAdmissionRequested => "stepAdmissionRequested",
-            JournalRecordKind::StepPermitAccepted => "stepPermitAccepted",
-            JournalRecordKind::StepIntentRecorded => "stepIntentRecorded",
-            JournalRecordKind::PermitConsuming => "permitConsuming",
-            JournalRecordKind::ExternalDispatchStarted => "externalDispatchStarted",
-            JournalRecordKind::TransportEvidenceRecorded => "transportEvidenceRecorded",
-            JournalRecordKind::SemanticReceiptRecorded => "semanticReceiptRecorded",
-            JournalRecordKind::PermitConsumed => "permitConsumed",
-            JournalRecordKind::StepCheckpointed => "stepCheckpointed",
-            JournalRecordKind::RebindObserved => "rebindObserved",
-            JournalRecordKind::CancellationRequested => "cancellationRequested",
-            JournalRecordKind::PostflightRecorded => "postflightRecorded",
-            JournalRecordKind::OutcomeClassified => "outcomeClassified",
-            JournalRecordKind::PossibleEffectSetRecorded => "possibleEffectSetRecorded",
-            JournalRecordKind::RecoveryAssessmentPublished => "recoveryAssessmentPublished",
-            JournalRecordKind::RecoveryGuidePublished => "recoveryGuidePublished",
-            JournalRecordKind::ReadOnlyObservationRecorded => "readOnlyObservationRecorded",
-        }
-    }
 }
 
 /// One journal record.
@@ -187,37 +145,26 @@ pub struct JournalRecord {
 }
 
 impl JournalRecord {
-    /// The bytes the record digest covers: everything but the digest itself.
     fn body(&self) -> CborValue {
-        CborValue::map(vec![
-            (
-                "schemaVersion",
-                CborValue::Unsigned(self.schema_version as u64),
+        arkforge_core::cbor_map! {
+            "schemaVersion" => self.schema_version,
+            "sequence" => self.sequence,
+            "jobRevision" => self.job_revision,
+            "kind" => self.kind.as_str(),
+            "fsyncPolicy" => self.fsync_policy.as_str(),
+            "atEpochMs" => self.at_epoch_ms,
+            "subject" => self.subject,
+            "facts" => CborValue::Map(
+                self.facts.iter().map(|(k, v)| (k.to_cbor(), v.to_cbor())).collect(),
             ),
-            ("sequence", CborValue::Unsigned(self.sequence)),
-            ("jobRevision", CborValue::Unsigned(self.job_revision)),
-            ("kind", CborValue::text(self.kind.as_str())),
-            ("fsyncPolicy", CborValue::text(self.fsync_policy.as_str())),
-            ("atEpochMs", CborValue::Unsigned(self.at_epoch_ms)),
-            ("subject", self.subject.to_cbor()),
-            (
-                "facts",
-                CborValue::Map(
-                    self.facts
-                        .iter()
-                        .map(|(key, value)| (key.to_cbor(), CborValue::text(value.clone())))
-                        .collect(),
-                ),
-            ),
-            ("previousDigest", self.previous_digest.to_cbor()),
-        ])
+            "previousDigest" => self.previous_digest,
+        }
     }
 
     pub fn recompute_digest(&self) -> Result<Sha256Digest, CborError> {
-        digest_canonical(Domain::JournalRecord, &BodyView(self.body()))
+        digest_canonical(Domain::JournalRecord, &self.body())
     }
 
-    /// The record as it is stored: the digested body plus the digest itself.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, CborError> {
         let CborValue::Map(mut entries) = self.body() else {
             unreachable!("a record body is a map")
@@ -229,41 +176,13 @@ impl JournalRecord {
         CborValue::Map(entries).to_canonical_bytes()
     }
 
-    /// Reads a record back. Every field is required; a missing or mistyped one
-    /// is a malformed record, never a defaulted one.
     pub fn from_canonical_bytes(input: &[u8]) -> Result<JournalRecord, JournalError> {
         let value = decode_canonical(input).map_err(JournalError::Cbor)?;
-        let CborValue::Map(entries) = value else {
-            return Err(JournalError::RecordMalformed("record is not a map"));
-        };
-        let field = |name: &str| -> Option<&CborValue> {
-            entries
-                .iter()
-                .find(|(key, _)| matches!(key, CborValue::Text(text) if text == name))
-                .map(|(_, value)| value)
-        };
-        let unsigned = |name: &'static str| -> Result<u64, JournalError> {
-            match field(name) {
-                Some(CborValue::Unsigned(value)) => Ok(*value),
-                _ => Err(JournalError::RecordMalformed(name)),
-            }
-        };
-        let text = |name: &'static str| -> Result<&str, JournalError> {
-            match field(name) {
-                Some(CborValue::Text(value)) => Ok(value.as_str()),
-                _ => Err(JournalError::RecordMalformed(name)),
-            }
-        };
-        let digest = |name: &'static str| -> Result<Sha256Digest, JournalError> {
-            match field(name) {
-                Some(CborValue::Bytes(bytes)) if bytes.len() == 32 => {
-                    let mut array = [0u8; 32];
-                    array.copy_from_slice(bytes);
-                    Ok(Sha256Digest::from_bytes(array))
-                }
-                _ => Err(JournalError::RecordMalformed(name)),
-            }
-        };
+        let map = CborMap::from_value(&value)
+            .ok_or(JournalError::RecordMalformed("record is not a map"))?;
+        let unsigned = |k: &'static str| map.u64(k).ok_or(JournalError::RecordMalformed(k));
+        let text = |k: &'static str| map.text(k).ok_or(JournalError::RecordMalformed(k));
+        let digest = |k: &'static str| map.digest(k).ok_or(JournalError::RecordMalformed(k));
 
         let schema_version = u32::try_from(unsigned("schemaVersion")?)
             .map_err(|_| JournalError::RecordMalformed("schemaVersion"))?;
@@ -273,20 +192,20 @@ impl JournalRecord {
             .ok_or(JournalError::RecordMalformed("fsyncPolicy"))?;
         let subject = OpaqueId::new(text("subject")?)
             .map_err(|_| JournalError::RecordMalformed("subject"))?;
-        let facts = match field("facts") {
-            Some(CborValue::Map(pairs)) => pairs
-                .iter()
-                .map(|(key, value)| match (key, value) {
-                    (CborValue::Text(key), CborValue::Text(value)) => OpaqueId::new(key)
-                        .map(|key| (key, value.clone()))
-                        .map_err(|_| JournalError::RecordMalformed("facts")),
-                    _ => Err(JournalError::RecordMalformed("facts")),
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            _ => return Err(JournalError::RecordMalformed("facts")),
-        };
+        let facts = map
+            .map("facts")
+            .ok_or(JournalError::RecordMalformed("facts"))?
+            .entries()
+            .iter()
+            .map(|(k, v)| match (k, v) {
+                (CborValue::Text(key), CborValue::Text(val)) => OpaqueId::new(key)
+                    .map(|id| (id, val.clone()))
+                    .map_err(|_| JournalError::RecordMalformed("facts")),
+                _ => Err(JournalError::RecordMalformed("facts")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
-        Ok(JournalRecord {
+        let record = JournalRecord {
             schema_version,
             sequence: unsigned("sequence")?,
             job_revision: unsigned("jobRevision")?,
@@ -297,15 +216,13 @@ impl JournalRecord {
             facts,
             previous_digest: digest("previousDigest")?,
             record_digest: digest("recordDigest")?,
-        })
-    }
-}
-
-struct BodyView(CborValue);
-
-impl CanonicalCbor for BodyView {
-    fn to_cbor(&self) -> CborValue {
-        self.0.clone()
+        };
+        if map.len() != 10 {
+            return Err(JournalError::RecordMalformed(
+                "record has unexpected field count",
+            ));
+        }
+        Ok(record)
     }
 }
 
@@ -313,6 +230,7 @@ impl CanonicalCbor for BodyView {
 #[derive(Debug, Default)]
 pub struct Journal {
     records: Vec<JournalRecord>,
+    ledger: crate::recovery::PermitLedger,
 }
 
 /// The digest a chain starts from, so the first record is covered too.
@@ -322,7 +240,12 @@ impl Journal {
     pub fn new() -> Self {
         Journal {
             records: Vec::new(),
+            ledger: crate::recovery::PermitLedger::default(),
         }
+    }
+
+    pub fn permit_ledger(&self) -> &crate::recovery::PermitLedger {
+        &self.ledger
     }
 
     pub fn head_digest(&self) -> Sha256Digest {
@@ -355,6 +278,45 @@ impl Journal {
     ) -> Result<&JournalRecord, JournalError> {
         let record = self.prepare_record(kind, at_epoch_ms, job_revision, subject, facts)?;
         Ok(self.commit_record(record))
+    }
+
+    /// Constructs and validates the next record alongside its canonical storage
+    /// bytes in a single CBOR tree construction.
+    pub(crate) fn prepare_record_with_bytes(
+        &self,
+        kind: JournalRecordKind,
+        at_epoch_ms: u64,
+        job_revision: u64,
+        subject: OpaqueId,
+        facts: Vec<(OpaqueId, String)>,
+    ) -> Result<(JournalRecord, Vec<u8>), JournalError> {
+        let mut record = JournalRecord {
+            schema_version: SCHEMA_VERSION,
+            sequence: self.records.len() as u64 + 1,
+            job_revision,
+            kind,
+            fsync_policy: kind.fsync_policy(),
+            at_epoch_ms,
+            subject,
+            facts,
+            previous_digest: self.head_digest(),
+            record_digest: Sha256Digest::from_bytes(CHAIN_ORIGIN),
+        };
+        let body = record.body();
+        let body_bytes = body.to_canonical_bytes().map_err(JournalError::Cbor)?;
+        record.record_digest =
+            arkforge_core::digest::digest_in_domain(Domain::JournalRecord, &body_bytes);
+        let CborValue::Map(mut entries) = body else {
+            unreachable!("a record body is a map")
+        };
+        entries.push((
+            CborValue::text("recordDigest"),
+            record.record_digest.to_cbor(),
+        ));
+        let stored_bytes = CborValue::Map(entries)
+            .to_canonical_bytes()
+            .map_err(JournalError::Cbor)?;
+        Ok((record, stored_bytes))
     }
 
     /// Constructs and validates the next record without advancing the chain.
@@ -390,6 +352,7 @@ impl Journal {
     pub(crate) fn commit_record(&mut self, record: JournalRecord) -> &JournalRecord {
         debug_assert_eq!(record.sequence, self.records.len() as u64 + 1);
         debug_assert_eq!(record.previous_digest, self.head_digest());
+        self.ledger.apply_record(&record);
         self.records.push(record);
         self.records.last().expect("just pushed")
     }
@@ -409,6 +372,7 @@ impl Journal {
             });
         }
         check_record(&record)?;
+        self.ledger.apply_record(&record);
         self.records.push(record);
         Ok(())
     }

@@ -1,62 +1,17 @@
 //! Process-level contract for the promoted consent, follow, and stop verbs
 //! (WF-AC-13..15).
 
-use std::path::PathBuf;
-use std::process::{Command, Output};
+mod common;
 
-struct TempRuntime {
-    root: PathBuf,
-}
+use common::{help, stdout};
 
-impl TempRuntime {
-    fn new(name: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("arkforge-cli-apply-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        Self { root }
-    }
-
-    fn json(&self, arguments: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_arkforge"))
-            .arg("--runtime-dir")
-            .arg(&self.root)
-            .arg("--output")
-            .arg("json")
-            // These tests assert what happens with no runtime, so they must say
-            // they do not want one started for them.
-            .arg("--no-auto-start")
-            .args(arguments)
-            .output()
-            .expect("canonical arkforge CLI should start")
-    }
-}
-
-impl Drop for TempRuntime {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).unwrap()
-}
-
-fn help(path: &[&str]) -> String {
-    let mut arguments = vec!["help"];
-    arguments.extend(path.iter().copied());
-    arguments.extend(["--format", "json"]);
-    let output = Command::new(env!("CARGO_BIN_EXE_arkforge"))
-        .args(&arguments)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    stdout(&output)
+fn runtime(name: &str) -> common::TempRuntime {
+    common::runtime("apply", name)
 }
 
 #[test]
 fn a_rescue_plan_is_refused_before_any_authority_store_is_read() {
-    let runtime = TempRuntime::new("domain");
+    let runtime = runtime("domain");
     let refused = runtime.json(&[
         "apply",
         "--plan",
@@ -76,7 +31,7 @@ fn a_rescue_plan_is_refused_before_any_authority_store_is_read() {
 
 #[test]
 fn apply_keeps_every_gate_the_flash_leaf_had() {
-    let runtime = TempRuntime::new("gates");
+    let runtime = runtime("gates");
     let plan = "PLAN-EXAMPLE";
     let digest = "0".repeat(64);
 
@@ -118,7 +73,7 @@ fn apply_keeps_every_gate_the_flash_leaf_had() {
 
 #[test]
 fn watch_and_cancel_are_top_level_with_their_semantics_unchanged() {
-    let runtime = TempRuntime::new("follow");
+    let runtime = runtime("follow");
 
     // A bare watch resolves a default job, so it needs a runtime to ask.
     let refused = runtime.json(&["watch"]);

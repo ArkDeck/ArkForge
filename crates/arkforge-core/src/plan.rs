@@ -40,36 +40,16 @@ pub enum ExecutionPurpose {
     SupersedingRecovery,
 }
 
-impl ExecutionPurpose {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ExecutionPurpose::PrimaryFlash => "primaryFlash",
-            ExecutionPurpose::SupersedingRecovery => "supersedingRecovery",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "primaryFlash" => Some(ExecutionPurpose::PrimaryFlash),
-            "supersedingRecovery" => Some(ExecutionPurpose::SupersedingRecovery),
-            _ => None,
-        }
-    }
-}
-
-impl CanonicalCbor for ExecutionPurpose {
-    fn to_cbor(&self) -> CborValue {
-        CborValue::text(self.as_str())
-    }
-}
+crate::string_enum!(cbor ExecutionPurpose {
+    PrimaryFlash => "primaryFlash",
+    SupersedingRecovery => "supersedingRecovery",
+});
 
 /// What postflight must confirm after the last step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostflightPolicy {
     pub require_exact_target_lineage: bool,
     pub require_mode: Option<crate::effect::DeviceMode>,
-    /// Facts read back from the booted device and compared against the artifact
-    /// manifest, e.g. product model and full build name.
     pub required_runtime_facts: Vec<(OpaqueId, String)>,
 }
 
@@ -85,28 +65,16 @@ impl PostflightPolicy {
 
 impl CanonicalCbor for PostflightPolicy {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            (
-                "requireExactTargetLineage",
-                CborValue::Bool(self.require_exact_target_lineage),
+        crate::cbor_map! {
+            "requireExactTargetLineage" => self.require_exact_target_lineage,
+            "requireMode" => self.require_mode,
+            "requiredRuntimeFacts" => CborValue::Map(
+                self.required_runtime_facts
+                    .iter()
+                    .map(|(k, v)| (k.to_cbor(), v.to_cbor()))
+                    .collect(),
             ),
-            (
-                "requireMode",
-                match &self.require_mode {
-                    Some(mode) => mode.to_cbor(),
-                    None => CborValue::Null,
-                },
-            ),
-            (
-                "requiredRuntimeFacts",
-                CborValue::Map(
-                    self.required_runtime_facts
-                        .iter()
-                        .map(|(key, value)| (key.to_cbor(), CborValue::text(value.clone())))
-                        .collect(),
-                ),
-            ),
-        ])
+        }
     }
 }
 
@@ -120,11 +88,7 @@ pub struct RecoveryContractRef {
 
 impl CanonicalCbor for RecoveryContractRef {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("id", self.id.to_cbor()),
-            ("version", self.version.to_cbor()),
-            ("digest", self.digest.to_cbor()),
-        ])
+        crate::cbor_map! { "id" => self.id, "version" => self.version, "digest" => self.digest }
     }
 }
 
@@ -211,6 +175,16 @@ impl FlashPlanEnvelope {
                 expires: input.expires_at_epoch_ms,
             });
         }
+        if !input.maturity.permits_executable_plan() {
+            return Err(PlanError::MaturityNotExecutable(
+                input.maturity.as_str().to_string(),
+            ));
+        }
+        if !input.authority_support.state.permits_execution() {
+            return Err(PlanError::AuthoritySupportNotExecutable(
+                input.authority_support.state.as_str().to_string(),
+            ));
+        }
         input
             .effect_set
             .validate_executable()
@@ -261,33 +235,29 @@ impl FlashPlanEnvelope {
     /// Exposed so a conformance fixture can publish the exact preimage a
     /// second implementation has to reproduce (docs/spec/conformance/v1/plan).
     pub fn digest_body_bytes(&self) -> Result<Vec<u8>, PlanError> {
-        let input = PlanSealInput {
+        plan_digest_body_ref(PlanDigestBodyRef {
             schema_version: self.schema_version,
-            plan_id: self.plan_id.clone(),
+            plan_id: &self.plan_id,
             execution_purpose: self.execution_purpose,
-            authority_binding: self.authority_binding.clone(),
-            provider: self.provider.clone(),
-            profile: self.profile.clone(),
-            artifact: self.artifact.clone(),
-            toolchain: self.toolchain.clone(),
-            maturity: self.maturity.clone(),
-            authority_support: self.authority_support.clone(),
-            negotiated_capabilities: self.negotiated_capabilities.clone(),
-            public_steps: self.public_steps.clone(),
-            effect_set: self.effect_set.clone(),
-            projection: ProjectionDigests {
-                per_action: self.per_action_digests.clone(),
-                provider_execution_plan_digest: self.provider_execution_plan_digest,
-                public_projection_digest: self.public_projection_digest,
-            },
-            recovery_contract: self.recovery_contract.clone(),
-            postflight: self.postflight.clone(),
+            authority_binding: &self.authority_binding,
+            provider: &self.provider,
+            profile: &self.profile,
+            artifact: &self.artifact,
+            toolchain: &self.toolchain,
+            maturity: &self.maturity,
+            authority_support: &self.authority_support,
+            negotiated_capabilities: &self.negotiated_capabilities,
+            public_steps: &self.public_steps,
+            effect_set: &self.effect_set,
+            provider_execution_plan_digest: self.provider_execution_plan_digest,
+            public_projection_digest: self.public_projection_digest,
+            recovery_contract: self.recovery_contract.as_ref(),
+            postflight: &self.postflight,
             created_at_epoch_ms: self.created_at_epoch_ms,
             expires_at_epoch_ms: self.expires_at_epoch_ms,
-        };
-        plan_digest_body(&input)
-            .to_canonical_bytes()
-            .map_err(PlanError::Cbor)
+        })
+        .to_canonical_bytes()
+        .map_err(PlanError::Cbor)
     }
 
     pub fn verify_self_digest(&self) -> Result<(), PlanError> {
@@ -306,52 +276,74 @@ impl FlashPlanEnvelope {
     }
 }
 
+struct PlanDigestBodyRef<'a> {
+    schema_version: PlanSchemaVersion,
+    plan_id: &'a PlanId,
+    execution_purpose: ExecutionPurpose,
+    authority_binding: &'a AuthorityBindingRef,
+    provider: &'a ProviderIdentity,
+    profile: &'a DeviceProfileIdentity,
+    artifact: &'a ArtifactIdentity,
+    toolchain: &'a ToolchainIdentity,
+    maturity: &'a MaturityState,
+    authority_support: &'a AuthoritySupportBinding,
+    negotiated_capabilities: &'a NegotiatedCapabilities,
+    public_steps: &'a [PublicFlashStep],
+    effect_set: &'a EffectSet,
+    provider_execution_plan_digest: Sha256Digest,
+    public_projection_digest: Sha256Digest,
+    recovery_contract: Option<&'a RecoveryContractRef>,
+    postflight: &'a PostflightPolicy,
+    created_at_epoch_ms: u64,
+    expires_at_epoch_ms: u64,
+}
+
 fn plan_digest_body(input: &PlanSealInput) -> CborValue {
-    CborValue::map(vec![
-        ("schemaVersion", input.schema_version.to_cbor()),
-        ("planId", input.plan_id.to_cbor()),
-        ("executionPurpose", input.execution_purpose.to_cbor()),
-        ("authorityBinding", input.authority_binding.to_cbor()),
-        ("provider", input.provider.to_cbor()),
-        ("profile", input.profile.to_cbor()),
-        ("artifact", input.artifact.to_cbor()),
-        ("toolchain", input.toolchain.to_cbor()),
-        ("maturity", input.maturity.to_cbor()),
-        ("authoritySupport", input.authority_support.to_cbor()),
-        (
-            "negotiatedCapabilities",
-            input.negotiated_capabilities.to_cbor(),
-        ),
-        (
-            "publicSteps",
-            CborValue::array(input.public_steps.iter().map(|s| s.to_cbor()).collect()),
-        ),
-        ("effectSet", input.effect_set.to_cbor()),
-        (
-            "providerExecutionPlanDigest",
-            input.projection.provider_execution_plan_digest.to_cbor(),
-        ),
-        (
-            "publicProjectionDigest",
-            input.projection.public_projection_digest.to_cbor(),
-        ),
-        (
-            "recoveryContract",
-            match &input.recovery_contract {
-                Some(contract) => contract.to_cbor(),
-                None => CborValue::Null,
-            },
-        ),
-        ("postflight", input.postflight.to_cbor()),
-        (
-            "createdAtEpochMs",
-            CborValue::Unsigned(input.created_at_epoch_ms),
-        ),
-        (
-            "expiresAtEpochMs",
-            CborValue::Unsigned(input.expires_at_epoch_ms),
-        ),
-    ])
+    plan_digest_body_ref(PlanDigestBodyRef {
+        schema_version: input.schema_version,
+        plan_id: &input.plan_id,
+        execution_purpose: input.execution_purpose,
+        authority_binding: &input.authority_binding,
+        provider: &input.provider,
+        profile: &input.profile,
+        artifact: &input.artifact,
+        toolchain: &input.toolchain,
+        maturity: &input.maturity,
+        authority_support: &input.authority_support,
+        negotiated_capabilities: &input.negotiated_capabilities,
+        public_steps: &input.public_steps,
+        effect_set: &input.effect_set,
+        provider_execution_plan_digest: input.projection.provider_execution_plan_digest,
+        public_projection_digest: input.projection.public_projection_digest,
+        recovery_contract: input.recovery_contract.as_ref(),
+        postflight: &input.postflight,
+        created_at_epoch_ms: input.created_at_epoch_ms,
+        expires_at_epoch_ms: input.expires_at_epoch_ms,
+    })
+}
+
+fn plan_digest_body_ref(input: PlanDigestBodyRef<'_>) -> CborValue {
+    crate::cbor_map! {
+        "schemaVersion" => input.schema_version,
+        "planId" => input.plan_id,
+        "executionPurpose" => input.execution_purpose,
+        "authorityBinding" => input.authority_binding,
+        "provider" => input.provider,
+        "profile" => input.profile,
+        "artifact" => input.artifact,
+        "toolchain" => input.toolchain,
+        "maturity" => input.maturity,
+        "authoritySupport" => input.authority_support,
+        "negotiatedCapabilities" => input.negotiated_capabilities,
+        "publicSteps" => input.public_steps,
+        "effectSet" => input.effect_set,
+        "providerExecutionPlanDigest" => input.provider_execution_plan_digest,
+        "publicProjectionDigest" => input.public_projection_digest,
+        "recoveryContract" => input.recovery_contract,
+        "postflight" => input.postflight,
+        "createdAtEpochMs" => input.created_at_epoch_ms,
+        "expiresAtEpochMs" => input.expires_at_epoch_ms,
+    }
 }
 
 /// Why execution is not available for an assessed combination.
@@ -372,23 +364,14 @@ impl ExecutionAvailability {
 
 impl CanonicalCbor for ExecutionAvailability {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("availability", CborValue::text(self.as_str())),
-            (
-                "reason",
-                match self {
-                    ExecutionAvailability::Available => CborValue::Null,
-                    ExecutionAvailability::Unavailable { reason } => {
-                        CborValue::text(reason.clone())
-                    }
-                },
-            ),
-        ])
+        let reason = match self {
+            ExecutionAvailability::Available => None,
+            ExecutionAvailability::Unavailable { reason } => Some(reason.as_str()),
+        };
+        crate::cbor_map! { "availability" => self.as_str(), "reason" => reason }
     }
 }
 
-/// A fact that is missing or contradictory, named precisely enough to be
-/// closed by evidence rather than by argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionUnknown {
     pub id: OpaqueId,
@@ -397,37 +380,26 @@ pub struct ExecutionUnknown {
 
 impl CanonicalCbor for ExecutionUnknown {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("id", self.id.to_cbor()),
-            ("summary", CborValue::text(self.summary.clone())),
-        ])
+        crate::cbor_map! { "id" => self.id, "summary" => self.summary }
     }
 }
 
-/// What would have to be obtained to close an unknown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceRequirement {
     pub id: EvidenceId,
     pub closes: Vec<OpaqueId>,
     pub description: String,
-    /// Evidence grade required (architecture.md 2.3): `A`..`D`.
     pub minimum_grade: char,
 }
 
 impl CanonicalCbor for EvidenceRequirement {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("id", self.id.to_cbor()),
-            (
-                "closes",
-                CborValue::array(self.closes.iter().map(|id| id.to_cbor()).collect()),
-            ),
-            ("description", CborValue::text(self.description.clone())),
-            (
-                "minimumGrade",
-                CborValue::text(self.minimum_grade.to_string()),
-            ),
-        ])
+        crate::cbor_map! {
+            "id" => self.id,
+            "closes" => self.closes,
+            "description" => self.description,
+            "minimumGrade" => self.minimum_grade.to_string(),
+        }
     }
 }
 
@@ -440,11 +412,7 @@ pub struct ProviderCandidate {
 
 impl CanonicalCbor for ProviderCandidate {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("provider", self.provider.to_cbor()),
-            ("maturity", self.maturity.to_cbor()),
-            ("rationale", CborValue::text(self.rationale.clone())),
-        ])
+        crate::cbor_map! { "provider" => self.provider, "maturity" => self.maturity, "rationale" => self.rationale }
     }
 }
 
@@ -457,25 +425,15 @@ pub struct ProfileCandidate {
 
 impl CanonicalCbor for ProfileCandidate {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            ("profile", self.profile.to_cbor()),
-            ("maturity", self.maturity.to_cbor()),
-            ("rationale", CborValue::text(self.rationale.clone())),
-        ])
+        crate::cbor_map! { "profile" => self.profile, "maturity" => self.maturity, "rationale" => self.rationale }
     }
 }
 
-/// A non-executable assessment.
-///
-/// It has no plan id and no plan digest — not as a convention, but because the
-/// type has no field to put one in. `startExecution` takes a `PlanId`, so an
-/// assessment cannot reach it.
+/// A non-executable assessment (no plan id, no plan digest).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanAssessment {
     pub provider_candidates: Vec<ProviderCandidate>,
     pub profile_candidates: Vec<ProfileCandidate>,
-    /// The complete public workflow projection that would be sealed if every
-    /// named blocker were closed. It carries no plan id, permit, or authority.
     pub would_be_steps: Vec<PublicFlashStep>,
     pub known_effects: EffectSet,
     pub unknowns: Vec<ExecutionUnknown>,
@@ -485,50 +443,15 @@ pub struct PlanAssessment {
 
 impl CanonicalCbor for PlanAssessment {
     fn to_cbor(&self) -> CborValue {
-        CborValue::map(vec![
-            (
-                "providerCandidates",
-                CborValue::array(
-                    self.provider_candidates
-                        .iter()
-                        .map(|c| c.to_cbor())
-                        .collect(),
-                ),
-            ),
-            (
-                "profileCandidates",
-                CborValue::array(
-                    self.profile_candidates
-                        .iter()
-                        .map(|c| c.to_cbor())
-                        .collect(),
-                ),
-            ),
-            (
-                "wouldBeSteps",
-                CborValue::array(
-                    self.would_be_steps
-                        .iter()
-                        .map(|step| step.to_cbor())
-                        .collect(),
-                ),
-            ),
-            ("knownEffects", self.known_effects.to_cbor()),
-            (
-                "unknowns",
-                CborValue::array(self.unknowns.iter().map(|u| u.to_cbor()).collect()),
-            ),
-            (
-                "evidenceRequirements",
-                CborValue::array(
-                    self.evidence_requirements
-                        .iter()
-                        .map(|r| r.to_cbor())
-                        .collect(),
-                ),
-            ),
-            ("availability", self.availability.to_cbor()),
-        ])
+        crate::cbor_map! {
+            "providerCandidates" => self.provider_candidates,
+            "profileCandidates" => self.profile_candidates,
+            "wouldBeSteps" => self.would_be_steps,
+            "knownEffects" => self.known_effects,
+            "unknowns" => self.unknowns,
+            "evidenceRequirements" => self.evidence_requirements,
+            "availability" => self.availability,
+        }
     }
 }
 
@@ -565,6 +488,8 @@ pub enum PlanError {
         stored: Sha256Digest,
         recomputed: Sha256Digest,
     },
+    MaturityNotExecutable(String),
+    AuthoritySupportNotExecutable(String),
     Effect(crate::effect::EffectError),
     Cbor(CborError),
 }
@@ -579,6 +504,18 @@ impl fmt::Display for PlanError {
                 f,
                 "stored plan digest {stored} does not match recomputed {recomputed}"
             ),
+            PlanError::MaturityNotExecutable(state) => {
+                write!(
+                    f,
+                    "maturity state {state} does not permit an executable plan"
+                )
+            }
+            PlanError::AuthoritySupportNotExecutable(state) => {
+                write!(
+                    f,
+                    "authority support state {state} does not permit an executable plan"
+                )
+            }
             PlanError::Effect(error) => write!(f, "{error}"),
             PlanError::Cbor(error) => write!(f, "{error}"),
         }

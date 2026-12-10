@@ -374,6 +374,30 @@ impl Service {
                 "executionPurpose does not match the sealed plan",
             );
         }
+        if stored.envelope.is_expired_at(self.clock.now_epoch_ms()) {
+            return self.refuse(
+                request,
+                Status::Refused,
+                "PLAN_EXPIRED",
+                "the sealed plan has expired and must be re-materialized",
+            );
+        }
+        if !stored.envelope.maturity.permits_executable_plan() {
+            return self.refuse(
+                request,
+                Status::Refused,
+                "PLAN_NOT_EXECUTABLE",
+                "the sealed plan maturity does not permit execution",
+            );
+        }
+        if !stored.envelope.authority_support.state.permits_execution() {
+            return self.refuse(
+                request,
+                Status::Refused,
+                "AUTHORITY_SUPPORT_BLOCKED",
+                "the sealed plan authority support state does not permit execution",
+            );
+        }
 
         let Some(observation_context) = self
             .plan_observations

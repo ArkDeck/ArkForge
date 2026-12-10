@@ -114,18 +114,15 @@ fn journal_error_code(error: &JournalError) -> Json {
     let (code, detail) = match error {
         JournalError::SequenceBroken { expected, found } => (
             "JOURNAL_SEQUENCE_BROKEN",
-            Json::object(vec![
-                ("expected", Json::Unsigned(*expected)),
-                ("found", Json::Unsigned(*found)),
-            ]),
+            crate::jobj! {"expected" => Json::Unsigned(*expected), "found" => Json::Unsigned(*found)},
         ),
         JournalError::ChainBroken { at_sequence } => (
             "JOURNAL_CHAIN_BROKEN",
-            Json::object(vec![("atSequence", Json::Unsigned(*at_sequence))]),
+            crate::jobj! {"atSequence" => Json::Unsigned(*at_sequence)},
         ),
         JournalError::RecordTampered { at_sequence } => (
             "JOURNAL_RECORD_TAMPERED",
-            Json::object(vec![("atSequence", Json::Unsigned(*at_sequence))]),
+            crate::jobj! {"atSequence" => Json::Unsigned(*at_sequence)},
         ),
         JournalError::FsyncPolicyMisdeclared {
             at_sequence,
@@ -133,28 +130,18 @@ fn journal_error_code(error: &JournalError) -> Json {
             declared,
         } => (
             "JOURNAL_FSYNC_POLICY_MISDECLARED",
-            Json::object(vec![
-                ("atSequence", Json::Unsigned(*at_sequence)),
-                ("kind", Json::str(kind.as_str())),
-                ("declared", Json::str(declared.as_str())),
-                ("required", Json::str(kind.fsync_policy().as_str())),
-            ]),
+            crate::jobj! {"atSequence" => Json::Unsigned(*at_sequence), "kind" => kind.as_str(), "declared" => declared.as_str(), "required" => kind.fsync_policy().as_str()},
         ),
         JournalError::UnknownSchemaVersion(version) => (
             "JOURNAL_UNKNOWN_SCHEMA_VERSION",
-            Json::object(vec![("version", Json::Unsigned(*version as u64))]),
+            crate::jobj! {"version" => *version as u64},
         ),
-        JournalError::RecordMalformed(field) => (
-            "JOURNAL_RECORD_MALFORMED",
-            Json::object(vec![("field", Json::str(*field))]),
-        ),
-        JournalError::Cbor(_) => ("JOURNAL_CBOR", Json::object(vec![])),
+        JournalError::RecordMalformed(field) => {
+            ("JOURNAL_RECORD_MALFORMED", crate::jobj! {"field" => *field})
+        }
+        JournalError::Cbor(_) => ("JOURNAL_CBOR", crate::jobj! {}),
     };
-    Json::object(vec![
-        ("result", Json::str("reject")),
-        ("code", Json::str(code)),
-        ("detail", detail),
-    ])
+    crate::jobj! {"result" => "reject", "code" => code, "detail" => detail}
 }
 
 fn durable_outcome(
@@ -164,39 +151,25 @@ fn durable_outcome(
     >,
 ) -> Json {
     match outcome {
-        Ok((journal, report)) => Json::object(vec![
-            ("result", Json::str("accept")),
-            (
-                "recordsReplayed",
-                Json::Unsigned(report.records_replayed as u64),
-            ),
-            ("tornTailBytes", Json::Unsigned(report.torn_tail_bytes)),
-            ("headDigest", Json::str(journal.head_digest().to_hex())),
-        ]),
-        Err(DurableJournalError::NotAJournal { .. }) => Json::object(vec![
-            ("result", Json::str("reject")),
-            ("code", Json::str("JOURNAL_NOT_A_JOURNAL")),
-        ]),
-        Err(DurableJournalError::FrameLengthInvalid { at_offset, length }) => Json::object(vec![
-            ("result", Json::str("reject")),
-            ("code", Json::str("JOURNAL_FRAME_LENGTH_INVALID")),
-            ("atOffset", Json::Unsigned(*at_offset)),
-            ("length", Json::Unsigned(*length as u64)),
-        ]),
-        Err(DurableJournalError::RecordTooLarge(size)) => Json::object(vec![
-            ("result", Json::str("reject")),
-            ("code", Json::str("JOURNAL_RECORD_TOO_LARGE")),
-            ("size", Json::Unsigned(*size as u64)),
-        ]),
-        Err(DurableJournalError::Poisoned { .. }) => Json::object(vec![
-            ("result", Json::str("reject")),
-            ("code", Json::str("JOURNAL_POISONED")),
-        ]),
+        Ok((journal, report)) => {
+            crate::jobj! {"result" => "accept", "recordsReplayed" => report.records_replayed as u64, "tornTailBytes" => Json::Unsigned(report.torn_tail_bytes), "headDigest" => journal.head_digest().to_hex()}
+        }
+        Err(DurableJournalError::NotAJournal { .. }) => {
+            crate::jobj! {"result" => "reject", "code" => "JOURNAL_NOT_A_JOURNAL"}
+        }
+        Err(DurableJournalError::FrameLengthInvalid { at_offset, length }) => {
+            crate::jobj! {"result" => "reject", "code" => "JOURNAL_FRAME_LENGTH_INVALID", "atOffset" => Json::Unsigned(*at_offset), "length" => *length as u64}
+        }
+        Err(DurableJournalError::RecordTooLarge(size)) => {
+            crate::jobj! {"result" => "reject", "code" => "JOURNAL_RECORD_TOO_LARGE", "size" => *size as u64}
+        }
+        Err(DurableJournalError::Poisoned { .. }) => {
+            crate::jobj! {"result" => "reject", "code" => "JOURNAL_POISONED"}
+        }
         Err(DurableJournalError::Journal(error)) => journal_error_code(error),
-        Err(DurableJournalError::Io { .. }) => Json::object(vec![
-            ("result", Json::str("reject")),
-            ("code", Json::str("JOURNAL_IO")),
-        ]),
+        Err(DurableJournalError::Io { .. }) => {
+            crate::jobj! {"result" => "reject", "code" => "JOURNAL_IO"}
+        }
     }
 }
 
@@ -232,14 +205,7 @@ pub fn populate(tree: &mut Tree) {
     let mut record_json = Vec::new();
     for (index, record) in journal.records().iter().enumerate() {
         let bytes = record.to_canonical_bytes().unwrap();
-        record_json.push(Json::object(vec![
-            ("sequence", Json::Unsigned(record.sequence)),
-            ("kind", Json::str(record.kind.as_str())),
-            ("fsyncPolicy", Json::str(record.fsync_policy.as_str())),
-            ("previousDigest", Json::str(record.previous_digest.to_hex())),
-            ("recordDigest", Json::str(record.record_digest.to_hex())),
-            ("diag", Json::str(diag(&decode_canonical(&bytes).unwrap()))),
-        ]));
+        record_json.push(crate::jobj!{"sequence" => Json::Unsigned(record.sequence), "kind" => record.kind.as_str(), "fsyncPolicy" => record.fsync_policy.as_str(), "previousDigest" => record.previous_digest.to_hex(), "recordDigest" => record.record_digest.to_hex(), "diag" => diag(&decode_canonical(&bytes).unwrap())});
         record_files.push((names[index], bytes));
     }
     tree.case(
@@ -255,47 +221,22 @@ pub fn populate(tree: &mut Tree) {
                           32-zero-byte chain origin. fsyncPolicy is the policy the kind \
                           requires."
                 .to_string(),
-            input: Json::object(vec![
-                (
-                    "schemaVersion",
-                    Json::Unsigned(arkforge_engine::journal::SCHEMA_VERSION as u64),
-                ),
-                (
-                    "chainOrigin",
-                    Json::str(hex(&arkforge_engine::journal::CHAIN_ORIGIN)),
-                ),
-                (
-                    "records",
-                    Json::Array(
+            input: crate::jobj!{"schemaVersion" => arkforge_engine::journal::SCHEMA_VERSION as u64, "chainOrigin" => hex(&arkforge_engine::journal::CHAIN_ORIGIN), "records" => Json::Array(
                         sample_records()
                             .iter()
                             .map(|(kind, at, revision, subject, facts)| {
-                                Json::object(vec![
-                                    ("kind", Json::str(kind.as_str())),
-                                    ("atEpochMs", Json::Unsigned(*at)),
-                                    ("jobRevision", Json::Unsigned(*revision)),
-                                    ("subject", Json::str(subject.as_str())),
-                                    (
-                                        "facts",
-                                        Json::Object(
+                                crate::jobj!{"kind" => kind.as_str(), "atEpochMs" => Json::Unsigned(*at), "jobRevision" => Json::Unsigned(*revision), "subject" => subject.as_str(), "facts" => Json::Object(
                                             facts
                                                 .iter()
                                                 .map(|(k, v)| {
                                                     (k.as_str().to_string(), Json::str(v.clone()))
                                                 })
                                                 .collect(),
-                                        ),
-                                    ),
-                                ])
+                                        )}
                             })
                             .collect(),
-                    ),
-                ),
-            ]),
-            expected: Json::object(vec![
-                ("records", Json::Array(record_json)),
-                ("headDigest", Json::str(journal.head_digest().to_hex())),
-            ]),
+                    )},
+            expected: crate::jobj!{"records" => Json::Array(record_json), "headDigest" => journal.head_digest().to_hex()},
         },
         record_files,
     );
@@ -312,21 +253,15 @@ pub fn populate(tree: &mut Tree) {
             description: "The policy is a function of the kind. A record declaring a \
                           weaker policy than its kind requires is tampering."
                 .to_string(),
-            input: Json::object(vec![]),
-            expected: Json::object(vec![(
-                "kinds",
-                Json::Array(
+            input: crate::jobj!{},
+            expected: crate::jobj!{"kinds" => Json::Array(
                     JournalRecordKind::ALL
                         .iter()
                         .map(|kind| {
-                            Json::object(vec![
-                                ("kind", Json::str(kind.as_str())),
-                                ("fsyncPolicy", Json::str(kind.fsync_policy().as_str())),
-                            ])
+                            crate::jobj!{"kind" => kind.as_str(), "fsyncPolicy" => kind.fsync_policy().as_str()}
                         })
                         .collect(),
-                ),
-            )]),
+                )},
         },
         Vec::new(),
     );
@@ -358,16 +293,8 @@ pub fn populate(tree: &mut Tree) {
                           a u32 big-endian length followed by exactly that many bytes of \
                           the canonical record. Length and body are written in one call."
                 .to_string(),
-            input: Json::object(vec![("records", Json::str(case_id("JOURNAL", 1)))]),
-            expected: Json::object(vec![
-                ("magicAscii", Json::str("ARKFJRN1")),
-                ("fileLength", Json::Unsigned(file_bytes.len() as u64)),
-                ("maxFrameBytes", Json::Unsigned(1 << 20)),
-                (
-                    "recordDigests",
-                    Json::strs(digests.iter().map(|d| d.to_hex())),
-                ),
-            ]),
+            input: crate::jobj!{"records" => case_id("JOURNAL", 1)},
+            expected: crate::jobj!{"magicAscii" => "ARKFJRN1", "fileLength" => file_bytes.len() as u64, "maxFrameBytes" => Json::Unsigned(1 << 20), "recordDigests" => Json::strs(digests.iter().map(|d| d.to_hex()))},
         },
         vec![("journal.bin", file_bytes.clone())],
     );
@@ -377,7 +304,7 @@ pub fn populate(tree: &mut Tree) {
     let mut rows = Vec::new();
     for length in 0..=file_bytes.len() {
         let outcome = open_bytes(&scratch, "torn.bin", &file_bytes[..length]);
-        let mut row = Json::object(vec![("length", Json::Unsigned(length as u64))]);
+        let mut row = crate::jobj! {"length" => length as u64};
         if let Json::Object(entries) = outcome {
             for (k, v) in entries {
                 if k != "headDigest" {
@@ -401,8 +328,8 @@ pub fn populate(tree: &mut Tree) {
                           replay and the rest is discarded and reported. A cut on a frame \
                           boundary is clean."
                 .to_string(),
-            input: Json::object(vec![("file", Json::str(&file_case))]),
-            expected: Json::object(vec![("table", Json::Array(rows))]),
+            input: crate::jobj! {"file" => &file_case},
+            expected: crate::jobj! {"table" => Json::Array(rows)},
         },
         Vec::new(),
     );
@@ -589,10 +516,7 @@ pub fn populate(tree: &mut Tree) {
                 description: "Open `journal.bin`. A journal that no longer proves its own \
                               history is refused; recovery must not reason from it."
                     .to_string(),
-                input: Json::object(vec![
-                    ("basedOn", Json::str(&file_case)),
-                    ("mutation", Json::str(&tamper.mutation)),
-                ]),
+                input: crate::jobj! {"basedOn" => &file_case, "mutation" => &tamper.mutation},
                 expected: outcome,
             },
             vec![("journal.bin", tamper.bytes)],

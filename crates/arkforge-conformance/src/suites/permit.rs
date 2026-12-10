@@ -110,70 +110,11 @@ fn intent_for(permit: &StepPermit, now_epoch_ms: u64) -> DispatchIntent {
 }
 
 fn input_json(permit: &StepPermit, vector: &Vector) -> Json {
-    Json::object(vec![
-        (
-            "pairingSecretAscii",
-            Json::str(String::from_utf8_lossy(SECRET)),
-        ),
-        ("pairingEpoch", Json::Unsigned(EPOCH.0)),
-        (
-            "fields",
-            Json::object(vec![
-                ("permitId", Json::str(permit.permit_id.as_str())),
-                ("authorityNamespace", Json::str("arkdeck")),
-                ("controllerSessionId", Json::str("SESSION-VECTOR")),
-                ("jobId", Json::str("JOB-VECTOR")),
-                ("planId", Json::str("PLAN-VECTOR")),
-                ("planDigest", Json::str("sha256(\"plan-vector\")")),
-                ("stepId", Json::str(vector.step)),
-                ("attemptId", Json::str(vector.attempt)),
-                (
-                    "publicStepDigest",
-                    Json::str("sha256(\"public-step-vector\")"),
-                ),
-                (
-                    "privateActionDigest",
-                    Json::str(format!(
-                        "sha256(\"{}\")",
-                        String::from_utf8_lossy(vector.private_action_preimage)
-                    )),
-                ),
-                (
-                    "effectSetDigest",
-                    Json::str("sha256(\"effect-set-vector\")"),
-                ),
-                (
-                    "authorityBinding",
-                    Json::object(vec![
-                        ("authorityNamespace", Json::str("arkdeck")),
-                        ("bindingId", Json::str("BINDING-VECTOR")),
-                        ("bindingRevision", Json::Unsigned(3)),
-                        (
-                            "stableIdentityDigest",
-                            Json::str("sha256(\"stable-identity-vector\")"),
-                        ),
-                    ]),
-                ),
-                (
-                    "admittedDeviceFactsDigest",
-                    Json::str("sha256(\"admitted-facts-vector\")"),
-                ),
-                ("issuedAtEpochMs", Json::Unsigned(permit.issued_at_epoch_ms)),
-                (
-                    "expiresAtEpochMs",
-                    Json::Unsigned(permit.expires_at_epoch_ms),
-                ),
-                ("singleUse", Json::Bool(true)),
-            ]),
-        ),
-        (
-            "note",
-            Json::str(
-                "sha256(\"x\") means the SHA-256 of the ASCII bytes of x, carried as a \
-                 32-byte CBOR byte string. The signing body does not contain the tag.",
-            ),
-        ),
-    ])
+    crate::jobj! {"pairingSecretAscii" => String::from_utf8_lossy(SECRET), "pairingEpoch" => Json::Unsigned(EPOCH.0), "fields" => crate::jobj!{"permitId" => permit.permit_id.as_str(), "authorityNamespace" => "arkdeck", "controllerSessionId" => "SESSION-VECTOR", "jobId" => "JOB-VECTOR", "planId" => "PLAN-VECTOR", "planDigest" => "sha256(\"plan-vector\")", "stepId" => vector.step, "attemptId" => vector.attempt, "publicStepDigest" => "sha256(\"public-step-vector\")", "privateActionDigest" => format!(
+           "sha256(\"{}\")",
+           String::from_utf8_lossy(vector.private_action_preimage)
+       ), "effectSetDigest" => "sha256(\"effect-set-vector\")", "authorityBinding" => crate::jobj!{"authorityNamespace" => "arkdeck", "bindingId" => "BINDING-VECTOR", "bindingRevision" => 3u64, "stableIdentityDigest" => "sha256(\"stable-identity-vector\")"}, "admittedDeviceFactsDigest" => "sha256(\"admitted-facts-vector\")", "issuedAtEpochMs" => Json::Unsigned(permit.issued_at_epoch_ms), "expiresAtEpochMs" => Json::Unsigned(permit.expires_at_epoch_ms), "singleUse" => true}, "note" => "sha256(\"x\") means the SHA-256 of the ASCII bytes of x, carried as a \
+    32-byte CBOR byte string. The signing body does not contain the tag.",}
 }
 
 fn verification_error_code(error: &PermitVerificationError) -> &'static str {
@@ -519,55 +460,7 @@ fn decode_cases(good: &[u8]) -> Vec<DecodeCase> {
 }
 
 fn intent_json(intent: &DispatchIntent) -> Json {
-    Json::object(vec![
-        ("nowEpochMs", Json::Unsigned(intent.now_epoch_ms)),
-        (
-            "controllerSessionId",
-            Json::str(intent.controller_session_id.as_str()),
-        ),
-        ("jobId", Json::str(intent.job_id.as_str())),
-        ("planId", Json::str(intent.plan_id.as_str())),
-        ("planDigest", Json::str(intent.plan_digest.to_hex())),
-        ("stepId", Json::str(intent.step_id.as_str())),
-        ("attemptId", Json::str(intent.attempt_id.as_str())),
-        (
-            "publicStepDigest",
-            Json::str(intent.public_step_digest.to_hex()),
-        ),
-        (
-            "privateActionDigest",
-            Json::str(intent.private_action_digest.to_hex()),
-        ),
-        (
-            "effectSetDigest",
-            Json::str(intent.effect_set_digest.to_hex()),
-        ),
-        (
-            "authorityBinding",
-            Json::object(vec![
-                (
-                    "authorityNamespace",
-                    Json::str(intent.authority_binding.authority_namespace.as_str()),
-                ),
-                (
-                    "bindingId",
-                    Json::str(intent.authority_binding.binding_id.as_str()),
-                ),
-                (
-                    "bindingRevision",
-                    Json::Unsigned(intent.authority_binding.binding_revision),
-                ),
-                (
-                    "stableIdentityDigest",
-                    Json::str(intent.authority_binding.stable_identity_digest.to_hex()),
-                ),
-            ]),
-        ),
-        (
-            "admittedDeviceFactsDigest",
-            Json::str(intent.admitted_device_facts_digest.to_hex()),
-        ),
-    ])
+    crate::jobj! {"nowEpochMs" => Json::Unsigned(intent.now_epoch_ms), "controllerSessionId" => intent.controller_session_id.as_str(), "jobId" => intent.job_id.as_str(), "planId" => intent.plan_id.as_str(), "planDigest" => intent.plan_digest.to_hex(), "stepId" => intent.step_id.as_str(), "attemptId" => intent.attempt_id.as_str(), "publicStepDigest" => intent.public_step_digest.to_hex(), "privateActionDigest" => intent.private_action_digest.to_hex(), "effectSetDigest" => intent.effect_set_digest.to_hex(), "authorityBinding" => crate::jobj!{"authorityNamespace" => intent.authority_binding.authority_namespace.as_str(), "bindingId" => intent.authority_binding.binding_id.as_str(), "bindingRevision" => Json::Unsigned(intent.authority_binding.binding_revision), "stableIdentityDigest" => intent.authority_binding.stable_identity_digest.to_hex()}, "admittedDeviceFactsDigest" => intent.admitted_device_facts_digest.to_hex()}
 }
 
 pub fn populate(tree: &mut Tree) {
@@ -595,16 +488,7 @@ pub fn populate(tree: &mut Tree) {
                               for byte."
                     .to_string(),
                 input: input_json(&permit, vector),
-                expected: Json::object(vec![
-                    ("signingBodySha256", Json::str(sha256(&body).to_hex())),
-                    ("signingBodyLength", Json::Unsigned(body.len() as u64)),
-                    ("integrityTag", Json::str(permit.integrity_tag.tag.to_hex())),
-                    (
-                        "integrityTagEpoch",
-                        Json::Unsigned(permit.integrity_tag.epoch.0),
-                    ),
-                    ("diag", Json::str(diag(&decoded))),
-                ]),
+                expected: crate::jobj!{"signingBodySha256" => sha256(&body).to_hex(), "signingBodyLength" => body.len() as u64, "integrityTag" => permit.integrity_tag.tag.to_hex(), "integrityTagEpoch" => Json::Unsigned(permit.integrity_tag.epoch.0), "diag" => diag(&decoded)},
             },
             vec![
                 ("signing-body.cbor", body),
@@ -625,12 +509,10 @@ pub fn populate(tree: &mut Tree) {
             ControllerPairingSecret::new(PairingEpoch(case.secret_epoch), SECRET.to_vec());
         let outcome = verify_permit(&case.permit, &verifier, &case.intent, case.already_consumed);
         let expected = match &outcome {
-            Ok(_) => Json::object(vec![("result", Json::str("accept"))]),
+            Ok(_) => crate::jobj! {"result" => "accept"},
             Err(error) => {
-                let mut obj = Json::object(vec![
-                    ("result", Json::str("reject")),
-                    ("code", Json::str(verification_error_code(error))),
-                ]);
+                let mut obj =
+                    crate::jobj! {"result" => "reject", "code" => verification_error_code(error)};
                 if let PermitVerificationError::ContextMismatch { field } = error {
                     obj.push("field", Json::str(*field));
                 }
@@ -650,25 +532,7 @@ pub fn populate(tree: &mut Tree) {
                               epoch are in `input`. The intent is the dispatch about to \
                               happen."
                     .to_string(),
-                input: Json::object(vec![
-                    ("basedOn", Json::str(case_id("PERMIT", 1))),
-                    ("mutation", Json::str(&case.mutation)),
-                    (
-                        "integrityTag",
-                        Json::str(case.permit.integrity_tag.tag.to_hex()),
-                    ),
-                    (
-                        "permitEpoch",
-                        Json::Unsigned(case.permit.integrity_tag.epoch.0),
-                    ),
-                    (
-                        "verifierSecretAscii",
-                        Json::str(String::from_utf8_lossy(SECRET)),
-                    ),
-                    ("verifierEpoch", Json::Unsigned(case.secret_epoch)),
-                    ("alreadyConsumed", Json::Bool(case.already_consumed)),
-                    ("intent", intent_json(&case.intent)),
-                ]),
+                input: crate::jobj!{"basedOn" => case_id("PERMIT", 1), "mutation" => &case.mutation, "integrityTag" => case.permit.integrity_tag.tag.to_hex(), "permitEpoch" => Json::Unsigned(case.permit.integrity_tag.epoch.0), "verifierSecretAscii" => String::from_utf8_lossy(SECRET), "verifierEpoch" => Json::Unsigned(case.secret_epoch), "alreadyConsumed" => case.already_consumed, "intent" => intent_json(&case.intent)},
                 expected,
             },
             vec![("signing-body.cbor", body)],
@@ -683,17 +547,11 @@ pub fn populate(tree: &mut Tree) {
         let expected = match &outcome {
             Ok(parsed) => {
                 let reencoded = parsed.signing_body().unwrap();
-                Json::object(vec![
-                    ("result", Json::str("accept")),
-                    ("reencodesIdentically", Json::Bool(reencoded == case.bytes)),
-                ])
+                crate::jobj! {"result" => "accept", "reencodesIdentically" => reencoded == case.bytes}
             }
             Err(error) => {
                 let (code, field) = decode_error_code(error);
-                let mut obj = Json::object(vec![
-                    ("result", Json::str("reject")),
-                    ("code", Json::str(code)),
-                ]);
+                let mut obj = crate::jobj! {"result" => "reject", "code" => code};
                 if let Some(field) = field {
                     obj.push("field", Json::str(field));
                 }
@@ -712,11 +570,7 @@ pub fn populate(tree: &mut Tree) {
                               the input bytes, otherwise the bytes are not what a tag \
                               could have covered."
                     .to_string(),
-                input: Json::object(vec![
-                    ("basedOn", Json::str(case_id("PERMIT", 1))),
-                    ("mutation", Json::str(&case.mutation)),
-                    ("hex", Json::str(hex(&case.bytes))),
-                ]),
+                input: crate::jobj!{"basedOn" => case_id("PERMIT", 1), "mutation" => &case.mutation, "hex" => hex(&case.bytes)},
                 expected,
             },
             vec![("body.cbor", case.bytes)],

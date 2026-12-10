@@ -87,24 +87,12 @@ pub fn populate(tree: &mut Tree) {
                           to a path) and produce the manifest. manifestDigest = \
                           SHA-256(domain || deterministic_cbor(manifest))."
                 .to_string(),
-            input: Json::object(vec![
-                ("archiveSha256", Json::str(sha256(&archive).to_hex())),
-                ("archiveBytes", Json::Unsigned(archive.len() as u64)),
-                (
-                    "archiveSource",
-                    Json::str(if include_archive {
+            input: crate::jobj!{"archiveSha256" => sha256(&archive).to_hex(), "archiveBytes" => archive.len() as u64, "archiveSource" => if include_archive {
                         "archive.tar.gz"
                     } else {
                         "crates/arkforge-artifact/src/fixture.rs dayu200_archive() (too large to commit)"
-                    }),
-                ),
-            ]),
-            expected: Json::object(vec![
-                ("domain", Json::str(domain_text(Domain::ArtifactManifest))),
-                ("manifestDigest", Json::str(manifest_digest.to_hex())),
-                ("manifestBodySha256", Json::str(sha256(&manifest_body).to_hex())),
-                ("diag", Json::str(diag(&decode_canonical(&manifest_body).unwrap()))),
-            ]),
+                    }},
+            expected: crate::jobj!{"domain" => domain_text(Domain::ArtifactManifest), "manifestDigest" => manifest_digest.to_hex(), "manifestBodySha256" => sha256(&manifest_body).to_hex(), "diag" => diag(&decode_canonical(&manifest_body).unwrap())},
         },
         files,
     );
@@ -127,22 +115,8 @@ pub fn populate(tree: &mut Tree) {
                           The digest is over the canonical model, not the file bytes, so \
                           comments and key order in the YAML do not change it."
                 .to_string(),
-            input: Json::object(vec![
-                ("file", Json::str("profiles/dayu200.yaml")),
-                (
-                    "fileSha256",
-                    Json::str(sha256(PROFILE_SOURCE.as_bytes()).to_hex()),
-                ),
-            ]),
-            expected: Json::object(vec![
-                ("domain", Json::str(domain_text(Domain::DeviceProfile))),
-                ("profileDigest", Json::str(profile_digest.to_hex())),
-                ("identity", Json::str(diag(&profile_identity.to_cbor()))),
-                (
-                    "diag",
-                    Json::str(diag(&decode_canonical(&profile_body).unwrap())),
-                ),
-            ]),
+            input: crate::jobj!{"file" => "profiles/dayu200.yaml", "fileSha256" => sha256(PROFILE_SOURCE.as_bytes()).to_hex()},
+            expected: crate::jobj!{"domain" => domain_text(Domain::DeviceProfile), "profileDigest" => profile_digest.to_hex(), "identity" => diag(&profile_identity.to_cbor()), "diag" => diag(&decode_canonical(&profile_body).unwrap())},
         },
         vec![("profile.cbor", profile_body)],
     );
@@ -176,41 +150,17 @@ pub fn populate(tree: &mut Tree) {
             description: "Replay test/transcripts/dayu200-gj4-ecamp-96effff15.yaml through the \
                           transcript transport; discover yields exactly one observation."
                 .to_string(),
-            input: Json::object(vec![
-                (
-                    "transcript",
-                    Json::str("test/transcripts/dayu200-gj4-ecamp-96effff15.yaml"),
-                ),
-                (
-                    "transcriptFileSha256",
-                    Json::str(sha256(CAMPAIGN.as_bytes()).to_hex()),
-                ),
-            ]),
-            expected: Json::object(vec![
-                ("transcriptDigest", Json::str(transcript_digest.to_hex())),
-                (
-                    "observationDiag",
-                    Json::str(diag(&decode_canonical(&observation_body).unwrap())),
-                ),
-                ("probeFactsDigest", Json::str(probe.facts_digest.to_hex())),
-                (
-                    "protocolFacts",
-                    Json::Object(
+            input: crate::jobj!{"transcript" => "test/transcripts/dayu200-gj4-ecamp-96effff15.yaml", "transcriptFileSha256" => sha256(CAMPAIGN.as_bytes()).to_hex()},
+            expected: crate::jobj!{"transcriptDigest" => transcript_digest.to_hex(), "observationDiag" => diag(&decode_canonical(&observation_body).unwrap()), "probeFactsDigest" => probe.facts_digest.to_hex(), "protocolFacts" => Json::Object(
                         probe
                             .protocol_facts
                             .iter()
                             .map(|(k, v)| (k.as_str().to_string(), Json::str(v.clone())))
                             .collect(),
-                    ),
-                ),
-                (
-                    "profileCandidate",
-                    match &probe.profile_candidate {
+                    ), "profileCandidate" => match &probe.profile_candidate {
                         Some(identity) => Json::str(diag(&identity.to_cbor())),
                         None => Json::Null,
-                    },
-                ),
-            ]),
+                    }},
         },
         vec![("observation.cbor", observation_body)],
     );
@@ -277,27 +227,8 @@ pub fn populate(tree: &mut Tree) {
                           PlanAssessment: no plan id, no plan digest, and every unknown \
                           paired with the evidence that would close it."
                 .to_string(),
-            input: Json::object(vec![
-                ("mechanicsMaturity", Json::str("hardwareGated")),
-                ("authoritySupport", Json::str("hardwareGated")),
-            ]),
-            expected: Json::object(vec![
-                ("executable", Json::Bool(false)),
-                ("availability", Json::str(assessment.availability.as_str())),
-                (
-                    "unknownCount",
-                    Json::Unsigned(assessment.unknowns.len() as u64),
-                ),
-                (
-                    "evidenceRequirementCount",
-                    Json::Unsigned(assessment.evidence_requirements.len() as u64),
-                ),
-                (
-                    "persistentEffectCount",
-                    Json::Unsigned(assessment.known_effects.persistent.len() as u64),
-                ),
-                ("assessmentDiag", Json::str(diag(&assessment.to_cbor()))),
-            ]),
+            input: crate::jobj!{"mechanicsMaturity" => "hardwareGated", "authoritySupport" => "hardwareGated"},
+            expected: crate::jobj!{"executable" => false, "availability" => assessment.availability.as_str(), "unknownCount" => assessment.unknowns.len() as u64, "evidenceRequirementCount" => assessment.evidence_requirements.len() as u64, "persistentEffectCount" => assessment.known_effects.persistent.len() as u64, "assessmentDiag" => diag(&assessment.to_cbor())},
         },
         Vec::new(),
     );
@@ -348,16 +279,7 @@ pub fn populate(tree: &mut Tree) {
         .collect();
     for (index, action) in private_plan.actions.iter().enumerate() {
         let body = action.to_canonical_bytes().unwrap();
-        action_json.push(Json::object(vec![
-            ("actionId", Json::str(action.action_id.as_str())),
-            ("stepId", Json::str(action.step_id.as_str())),
-            ("role", Json::str(action.role.as_str())),
-            (
-                "privateActionDigest",
-                Json::str(action.digest().unwrap().to_hex()),
-            ),
-            ("diag", Json::str(diag(&decode_canonical(&body).unwrap()))),
-        ]));
+        action_json.push(crate::jobj!{"actionId" => action.action_id.as_str(), "stepId" => action.step_id.as_str(), "role" => action.role.as_str(), "privateActionDigest" => action.digest().unwrap().to_hex(), "diag" => diag(&decode_canonical(&body).unwrap())});
         action_files.push((
             Box::leak(action_names[index].clone().into_boxed_str()),
             body,
@@ -374,18 +296,8 @@ pub fn populate(tree: &mut Tree) {
                           The private plan never crosses the agent/app API; only these \
                           digests do."
                 .to_string(),
-            input: Json::object(vec![
-                ("planId", Json::str("PLAN-CONF-001")),
-                ("intent", Json::str("fullRestore")),
-            ]),
-            expected: Json::object(vec![
-                ("domain", Json::str(domain_text(Domain::PrivateAction))),
-                (
-                    "actionCount",
-                    Json::Unsigned(private_plan.actions.len() as u64),
-                ),
-                ("actions", Json::Array(action_json)),
-            ]),
+            input: crate::jobj!{"planId" => "PLAN-CONF-001", "intent" => "fullRestore"},
+            expected: crate::jobj!{"domain" => domain_text(Domain::PrivateAction), "actionCount" => private_plan.actions.len() as u64, "actions" => Json::Array(action_json)},
         },
         action_files,
     );
@@ -399,19 +311,7 @@ pub fn populate(tree: &mut Tree) {
         .collect();
     for (index, step) in envelope.public_steps.iter().enumerate() {
         let body = step.to_canonical_bytes().unwrap();
-        step_json.push(Json::object(vec![
-            ("stepId", Json::str(step.step_id.as_str())),
-            ("kind", Json::str(step.kind.as_str())),
-            (
-                "publicStepDigest",
-                Json::str(step.digest().unwrap().to_hex()),
-            ),
-            (
-                "privateActionDigest",
-                Json::str(step.private_action_digest.to_hex()),
-            ),
-            ("diag", Json::str(diag(&decode_canonical(&body).unwrap()))),
-        ]));
+        step_json.push(crate::jobj!{"stepId" => step.step_id.as_str(), "kind" => step.kind.as_str(), "publicStepDigest" => step.digest().unwrap().to_hex(), "privateActionDigest" => step.private_action_digest.to_hex(), "diag" => diag(&decode_canonical(&body).unwrap())});
         step_files.push((Box::leak(step_names[index].clone().into_boxed_str()), body));
     }
     tree.case(
@@ -424,15 +324,8 @@ pub fn populate(tree: &mut Tree) {
             description: "publicStepDigest = SHA-256(domain || deterministic_cbor(step)). Each \
                           step binds the digest of the private action that implements it."
                 .to_string(),
-            input: Json::object(vec![("planId", Json::str("PLAN-CONF-001"))]),
-            expected: Json::object(vec![
-                ("domain", Json::str(domain_text(Domain::PublicStep))),
-                (
-                    "stepCount",
-                    Json::Unsigned(envelope.public_steps.len() as u64),
-                ),
-                ("steps", Json::Array(step_json)),
-            ]),
+            input: crate::jobj!{"planId" => "PLAN-CONF-001"},
+            expected: crate::jobj!{"domain" => domain_text(Domain::PublicStep), "stepCount" => envelope.public_steps.len() as u64, "steps" => Json::Array(step_json)},
         },
         step_files,
     );
@@ -479,46 +372,16 @@ pub fn populate(tree: &mut Tree) {
                           concatenation). publicProjectionDigest = SHA-256(domainB || \
                           deterministic_cbor(array of bindings)) (`mapping.cbor`)."
                 .to_string(),
-            input: Json::object(vec![("planId", Json::str("PLAN-CONF-001"))]),
-            expected: Json::object(vec![
-                (
-                    "providerExecutionPlanDomain",
-                    Json::str(domain_text(Domain::ProviderExecutionPlan)),
-                ),
-                (
-                    "providerExecutionPlanDigest",
-                    Json::str(envelope.provider_execution_plan_digest.to_hex()),
-                ),
-                (
-                    "publicProjectionDomain",
-                    Json::str(domain_text(Domain::PublicProjection)),
-                ),
-                (
-                    "publicProjectionDigest",
-                    Json::str(envelope.public_projection_digest.to_hex()),
-                ),
-                (
-                    "bindings",
-                    Json::Array(
+            input: crate::jobj!{"planId" => "PLAN-CONF-001"},
+            expected: crate::jobj!{"providerExecutionPlanDomain" => domain_text(Domain::ProviderExecutionPlan), "providerExecutionPlanDigest" => envelope.provider_execution_plan_digest.to_hex(), "publicProjectionDomain" => domain_text(Domain::PublicProjection), "publicProjectionDigest" => envelope.public_projection_digest.to_hex(), "bindings" => Json::Array(
                         envelope
                             .per_action_digests
                             .iter()
                             .map(|b| {
-                                Json::object(vec![
-                                    ("stepId", Json::str(b.step_id.as_str())),
-                                    ("actionId", Json::str(b.action_id.as_str())),
-                                    ("role", Json::str(b.role.as_str())),
-                                    (
-                                        "privateActionDigest",
-                                        Json::str(b.private_action_digest.to_hex()),
-                                    ),
-                                ])
+                                crate::jobj!{"stepId" => b.step_id.as_str(), "actionId" => b.action_id.as_str(), "role" => b.role.as_str(), "privateActionDigest" => b.private_action_digest.to_hex()}
                             })
                             .collect(),
-                    ),
-                ),
-                ("mappingDiag", Json::str(diag(&mapping))),
-            ]),
+                    ), "mappingDiag" => diag(&mapping)},
         },
         vec![
             ("ordered-digests.bin", ordered),
@@ -540,26 +403,8 @@ pub fn populate(tree: &mut Tree) {
                           Persistent effects, transient effects and the four data-impact \
                           axes."
                 .to_string(),
-            input: Json::object(vec![("planId", Json::str("PLAN-CONF-001"))]),
-            expected: Json::object(vec![
-                ("domain", Json::str(domain_text(Domain::EffectSet))),
-                (
-                    "effectSetDigest",
-                    Json::str(envelope.effect_set.digest().unwrap().to_hex()),
-                ),
-                (
-                    "persistentCount",
-                    Json::Unsigned(envelope.effect_set.persistent.len() as u64),
-                ),
-                (
-                    "transientCount",
-                    Json::Unsigned(envelope.effect_set.transient.len() as u64),
-                ),
-                (
-                    "diag",
-                    Json::str(diag(&decode_canonical(&effect_body).unwrap())),
-                ),
-            ]),
+            input: crate::jobj!{"planId" => "PLAN-CONF-001"},
+            expected: crate::jobj!{"domain" => domain_text(Domain::EffectSet), "effectSetDigest" => envelope.effect_set.digest().unwrap().to_hex(), "persistentCount" => envelope.effect_set.persistent.len() as u64, "transientCount" => envelope.effect_set.transient.len() as u64, "diag" => diag(&decode_canonical(&effect_body).unwrap())},
         },
         vec![("effect-set.cbor", effect_body)],
     );
@@ -583,39 +428,8 @@ pub fn populate(tree: &mut Tree) {
                           the authority-support state, so a campaign plan and a production \
                           plan with otherwise identical contents have different digests."
                 .to_string(),
-            input: Json::object(vec![
-                ("planId", Json::str(envelope.plan_id.as_str())),
-                (
-                    "executionPurpose",
-                    Json::str(envelope.execution_purpose.as_str()),
-                ),
-                (
-                    "createdAtEpochMs",
-                    Json::Unsigned(envelope.created_at_epoch_ms),
-                ),
-                (
-                    "expiresAtEpochMs",
-                    Json::Unsigned(envelope.expires_at_epoch_ms),
-                ),
-                (
-                    "toolchainBackendDigest",
-                    Json::str("sha256(\"native arkforged build\")"),
-                ),
-                (
-                    "authorityBindingStableIdentity",
-                    Json::str("sha256(\"dayu200-gj4\")"),
-                ),
-            ]),
-            expected: Json::object(vec![
-                ("domain", Json::str(domain_text(Domain::Plan))),
-                ("planDigest", Json::str(envelope.plan_digest.to_hex())),
-                ("planBodySha256", Json::str(sha256(&plan_body).to_hex())),
-                ("planBodyLength", Json::Unsigned(plan_body.len() as u64)),
-                (
-                    "diag",
-                    Json::str(diag(&decode_canonical(&plan_body).unwrap())),
-                ),
-            ]),
+            input: crate::jobj!{"planId" => envelope.plan_id.as_str(), "executionPurpose" => envelope.execution_purpose.as_str(), "createdAtEpochMs" => Json::Unsigned(envelope.created_at_epoch_ms), "expiresAtEpochMs" => Json::Unsigned(envelope.expires_at_epoch_ms), "toolchainBackendDigest" => "sha256(\"native arkforged build\")", "authorityBindingStableIdentity" => "sha256(\"dayu200-gj4\")"},
+            expected: crate::jobj!{"domain" => domain_text(Domain::Plan), "planDigest" => envelope.plan_digest.to_hex(), "planBodySha256" => sha256(&plan_body).to_hex(), "planBodyLength" => plan_body.len() as u64, "diag" => diag(&decode_canonical(&plan_body).unwrap())},
         },
         vec![("plan-body.cbor", plan_body)],
     );
