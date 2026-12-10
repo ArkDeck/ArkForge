@@ -31,6 +31,28 @@ use std::path::{Path, PathBuf};
 /// Leads the file so a reader knows what it opened before it decodes anything.
 const MAGIC: &[u8; 8] = b"ARKFJRN1";
 
+/// The durability boundary the journal storage port proves (AD-017).
+///
+/// `fsync(2)` orders durable appends against process death, but on macOS it
+/// does not flush the storage drive's write cache (`F_FULLFSYNC` requires libc,
+/// which the zero-dependency workspace forbids). Making this a type instead of
+/// a prose note prevents any layer from quietly claiming power-loss safety.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DurabilityScope {
+    ProcessDeathOnly,
+}
+
+impl DurabilityScope {
+    pub const fn claims_power_loss_safety(self) -> bool {
+        match self {
+            DurabilityScope::ProcessDeathOnly => false,
+        }
+    }
+}
+
+/// The durability guarantee provided by [`DurableJournal`].
+pub const JOURNAL_DURABILITY_SCOPE: DurabilityScope = DurabilityScope::ProcessDeathOnly;
+
 /// A frame longer than this is rejected without allocating for it. Records
 /// carry short facts; the bound exists so a corrupt length cannot make the
 /// daemon reserve a gigabyte.

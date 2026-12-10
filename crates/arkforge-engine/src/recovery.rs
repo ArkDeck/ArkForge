@@ -776,4 +776,63 @@ mod tests {
         assert_eq!(ledger.disposition("PERMIT-9"), PermitDisposition::Unseen);
         assert!(!PermitDisposition::Unseen.permits_dispatch());
     }
+
+    #[test]
+    fn permit_ledger_iter_and_unresolved_are_strictly_sorted_ascending() {
+        let mut journal = Journal::new();
+        journal
+            .append(
+                JournalRecordKind::JobCreated,
+                1_000,
+                1,
+                id("JOB-1"),
+                vec![(id(fact::JOB_ID), "JOB-1".into())],
+            )
+            .unwrap();
+        for (idx, permit_id) in ["PERMIT-Z", "PERMIT-A", "PERMIT-M", "PERMIT-B"]
+            .into_iter()
+            .enumerate()
+        {
+            let ts = 1_010 + (idx as u64) * 20;
+            journal
+                .append(
+                    JournalRecordKind::StepPermitAccepted,
+                    ts,
+                    1,
+                    id("STEP-1"),
+                    vec![
+                        (id(fact::JOB_ID), "JOB-1".into()),
+                        (id(fact::PERMIT_ID), permit_id.into()),
+                    ],
+                )
+                .unwrap();
+            if permit_id != "PERMIT-M" {
+                journal
+                    .append(
+                        JournalRecordKind::StepIntentRecorded,
+                        ts + 10,
+                        1,
+                        id("STEP-1"),
+                        vec![
+                            (id(fact::JOB_ID), "JOB-1".into()),
+                            (id(fact::PERMIT_ID), permit_id.into()),
+                        ],
+                    )
+                    .unwrap();
+            }
+        }
+
+        let ledger = PermitLedger::from_journal(&journal);
+        let all_ids: Vec<&str> = ledger.iter().map(|(pid, _)| pid.as_str()).collect();
+        assert_eq!(
+            all_ids,
+            vec!["PERMIT-A", "PERMIT-B", "PERMIT-M", "PERMIT-Z"]
+        );
+        let unresolved_ids: Vec<&str> = ledger
+            .unresolved()
+            .into_iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(unresolved_ids, vec!["PERMIT-A", "PERMIT-B", "PERMIT-Z"]);
+    }
 }

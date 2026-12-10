@@ -31,16 +31,26 @@ fn the_pinned_protocol_is_major_1_minor_0() {
 
 #[test]
 fn handshake_refuses_only_a_different_major() {
-    assert_eq!(contract::handshake_refusal(PROTOCOL_MAJOR, 0), None);
-    assert_eq!(contract::handshake_refusal(PROTOCOL_MAJOR, 5), None);
-    assert_eq!(
-        contract::handshake_refusal(PROTOCOL_MAJOR + 1, 0).as_deref(),
-        Some("protocol major 2 is not compatible with 1")
-    );
-    assert_eq!(
-        contract::handshake_refusal(0, PROTOCOL_MINOR).as_deref(),
-        Some("protocol major 0 is not compatible with 1")
-    );
+    for major in 0..=4 {
+        for minor in [0, 1, 5, u32::MAX] {
+            let refusal = contract::handshake_refusal(major, minor);
+            if major == PROTOCOL_MAJOR {
+                assert_eq!(
+                    refusal, None,
+                    "minor {minor} on major {major} must be accepted"
+                );
+            } else {
+                assert_eq!(
+                    refusal.as_deref(),
+                    Some(
+                        format!("protocol major {major} is not compatible with {PROTOCOL_MAJOR}")
+                            .as_str()
+                    ),
+                    "major {major} minor {minor} refusal wording drifted"
+                );
+            }
+        }
+    }
 }
 
 #[test]

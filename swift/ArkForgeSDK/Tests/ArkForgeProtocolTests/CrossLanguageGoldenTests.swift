@@ -26,6 +26,21 @@ final class CrossLanguageGoldenTests: XCTestCase {
       bytes("0a055245512d311003"))
   }
 
+  func testHandshakeRefusalMatchesRustContract() {
+    for major: UInt32 in 0...4 {
+      for minor: UInt32 in [0, 1, 5, UInt32.max] {
+        let refusal = ArkForgeHello.handshakeRefusal(peerMajor: major, peerMinor: minor)
+        if major == ArkForgeHello.protocolMajor {
+          XCTAssertNil(refusal)
+        } else {
+          XCTAssertEqual(
+            refusal,
+            "protocol major \(major) is not compatible with \(ArkForgeHello.protocolMajor)")
+        }
+      }
+    }
+  }
+
   func testImportHeaderAndResponseMatchRustVector() throws {
     XCTAssertEqual(
       ArkForgeImportArtifactRequest(expectedSizeBytes: 300, expectedSHA256: "D").encoded,

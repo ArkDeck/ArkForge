@@ -4,6 +4,8 @@
 //! normal-flash authority surface. No canonical command is a compatibility
 //! wrapper around an older binary.
 
+#![forbid(unsafe_code)]
+
 use arkforge_artifact::cas::{CasError, CasQuota, ContentAddressedStore, ImportedObject};
 use arkforge_client::{
     DeviceObservationView, DeviceProbeView, PublicClient, PublicClientError, RecoveryGuideView,
