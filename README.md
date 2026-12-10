@@ -39,7 +39,7 @@ safety gates, and never publishes production support automatically. See the
 ## Requirements
 
 - Rust stable via [`rust-toolchain.toml`](rust-toolchain.toml); the minimum supported Rust version
-  is 1.99.1, with Edition 2024
+  is 1.100.1, with Edition 2024
 - macOS or Windows x64 as the host. Linux has no native USB backend and is not a supported host
 - Swift 6.0 or newer, only for the Swift SDK (`swift test`)
 - Python 3, only for the preboot and boot-loop scripts in [`hack/`](hack/)
