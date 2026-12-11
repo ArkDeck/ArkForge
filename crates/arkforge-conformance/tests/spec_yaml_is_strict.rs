@@ -1,7 +1,6 @@
 //! Every YAML file under `docs/spec/` must be readable by the strict YAML subset
-//! reader that loads a DeviceProfile (docs/spec/AUTHORING.md §4). A spec table that
-//! needs anchors, flow mappings or multi-line scalars would be a table the
-//! reference loader cannot read.
+//! reader that loads a DeviceProfile. A spec table that needs anchors, flow
+//! mappings or multi-line scalars would be a table the reference loader cannot read.
 
 use std::path::{Path, PathBuf};
 

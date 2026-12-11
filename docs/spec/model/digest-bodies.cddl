@@ -454,7 +454,7 @@ action-receipt = {
 
 ; ---------------------------------------------------------------------------
 ; Domain: "arkforge/v1/recovery-coverage\0"  over device-profile.recovery
-; Domain: "arkforge/v1/transcript\0"          see model/transcript.md
+; Domain: "arkforge/v1/transcript\0"          over transcript document (transcript.rs)
 ; Domain: "arkforge/v1/transport-session\0"   over session facts (usb.rs) — draft
 ; Domain: "arkforge/v1/rescue-plan\0", "arkforge/v1/rescue-receipt\0"
 ;                                             rescue surface (cmd/arkforged/src/rescue.rs) — draft

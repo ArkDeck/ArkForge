@@ -5,9 +5,8 @@
 //! will disagree about which permits are valid without either being obviously
 //! wrong. These vectors are what makes that checkable rather than hoped for.
 //!
-//! The published copy lives at
-//! `docs/archive/openspec/chg-arkdeck-arkforge-authority/permit-vectors.md`, and this
-//! test is what keeps it honest: change the encoding and this fails.
+//! Byte-level conformance fixtures live under `docs/spec/conformance/v1/permit`;
+//! this test pins the three summary vectors directly against `arkforge-authority-api`.
 
 use arkforge_authority_api::authority_side::mint_integrity_tag;
 use arkforge_authority_api::{
@@ -109,9 +108,7 @@ fn the_published_permit_vectors_still_hold() {
 
     assert_eq!(
         observed, expected,
-        "\nthe permit encoding changed. Regenerate \
-         docs/archive/openspec/chg-arkdeck-arkforge-authority/permit-vectors.md from the \
-         observed column, and treat it as a breaking change for any second \
-         implementation.\n"
+        "\nthe permit encoding changed. Review the breaking wire change and check \
+         `cargo test -p arkforge-conformance`.\n"
     );
 }

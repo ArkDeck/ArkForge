@@ -1,9 +1,8 @@
 //! Synthetic failure transcripts replay as the failure they recorded.
 //!
 //! These are not hardware evidence. `TranscriptProvenance::Synthetic` cannot
-//! support a protocol claim. They pin the replay rule from
-//! `docs/spec/model/transcript.md`: an invocation returns its recorded status, and
-//! a timeout with no later attach does not settle as a rebind.
+//! support a protocol claim. They pin the replay rule: an invocation returns
+//! its recorded status, and a timeout with no later attach does not settle as a rebind.
 
 use arkforge_core::digest::sha256;
 use arkforge_core::effect::DeviceMode;

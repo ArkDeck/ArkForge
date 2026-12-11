@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://arkforge.dev/spec/v1/model/profile.schema.json",
   "title": "ArkForge DeviceProfile (arkforge.device-profile/v1)",
-  "description": "The JSON model of a DeviceProfile document after it has been read through the strict YAML subset (docs/spec/model/strict-yaml.md). All scalars arrive as text; the types below say what the loader accepts for each. status: draft (extracted from crates/arkforge-core/src/profile.rs load/validate). Cross-field invariants that JSON Schema cannot express are in docs/spec/requirements/profile.md.",
+  "description": "The JSON model of a DeviceProfile document after it has been read through the strict YAML subset. All scalars arrive as text; the types below say what the loader accepts for each (crates/arkforge-core/src/profile.rs load/validate).",
   "type": "object",
   "additionalProperties": true,
   "required": ["schemaVersion", "profile", "identity", "providers", "artifactCompatibility", "modes", "storage", "readDomain", "dataImpact"],

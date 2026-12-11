@@ -1,5 +1,5 @@
-//! The strict YAML subset (docs/spec/model/strict-yaml.md): what the profile reader
-//! accepts, as a value tree, and what it refuses.
+//! The strict YAML subset (`crates/arkforge-core/src/yaml.rs`): what the profile
+//! reader accepts, as a value tree, and what it refuses.
 
 use crate::json::Json;
 use crate::suites::case_id;

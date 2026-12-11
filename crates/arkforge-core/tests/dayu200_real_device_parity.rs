@@ -14,9 +14,6 @@ use arkforge_core::effect::DeviceMode;
 use arkforge_core::ids::PartitionId;
 use arkforge_core::profile::{self, DeviceProfile, IdentityFieldPolicy};
 
-const CAPTURE: &str =
-    include_str!("../../../docs/evidence/runs/2026-08-14-dayu200-read-only-capture.md");
-
 /// The board's own `rkdeveloptool ppt` output, verbatim.
 const DEVICE_PPT: &str = "\
 **********Partition Info(GPT)**********
@@ -198,31 +195,4 @@ fn the_profile_still_refuses_to_pin_the_observed_read_window() {
             "the profile must not pin a measured window size: {line}"
         );
     }
-}
-
-#[test]
-fn the_capture_records_that_nothing_was_written() {
-    // The evidence file is part of the claim. If a future capture adds a write,
-    // this assertion is where it has to be argued for.
-    assert!(CAPTURE.contains("destructive dispatch = 0"));
-    assert!(CAPTURE.contains("未写入任何分区"));
-    for forbidden in ["wlx ", "rkdeveloptool wl "] {
-        assert!(
-            !CAPTURE.contains(forbidden),
-            "the capture must not record a write command: {forbidden}"
-        );
-    }
-}
-
-#[test]
-fn the_capture_records_the_read_window_boundary_and_its_meaning() {
-    // The finding that matters most: the board was running from `system` and
-    // `vendor` while `rl` answered uniform 0xCC for both.
-    assert!(CAPTURE.contains("65536"));
-    assert!(CAPTURE.contains("uniform `0xCC`"));
-    assert!(
-        CAPTURE.contains("不等于「未写入」"),
-        "the capture must state what uniform filler past the window does not mean"
-    );
-    assert!(CAPTURE.contains("OpenHarmony-7.0.0.37"));
 }

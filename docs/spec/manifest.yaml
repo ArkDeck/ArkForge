@@ -1,100 +1,44 @@
-# ArkForge Spec v1 — inventory
+# ArkForge Spec v1 — machine-readable inventory
 #
 # schema: arkforge.spec-manifest/v1
-# Bump `version` on any normative change; list every file with its status.
-# `external` lists normative files that live outside docs/spec/ for tooling reasons.
 schema: arkforge.spec-manifest/v1
 version: 1.0.0-draft.6
 date: 2026-12-10
 reference_implementation: rust workspace at this commit (not normative)
-precedence: [conformance/v1, model and state-machines and errors, requirements, reference implementation]
+precedence: [conformance/v1, model and state-machines and errors, reference implementation]
 
 files:
-  - path: requirements/digest.md
-    status: normative
-    areas: [DIG]
-  - path: requirements/identifiers.md
-    status: normative
-    areas: [ID]
-  - path: requirements/plan.md
-    status: normative
-    areas: [PLAN, PROJ, EFF]
-  - path: requirements/authority.md
-    status: normative
-    areas: [AUTH]
-  - path: requirements/engine.md
-    status: normative
-    areas: [ENG, JRN, CRASH]
-  - path: requirements/recovery.md
-    status: draft
-    areas: [REC]
-  - path: requirements/verification.md
-    status: normative
-    areas: [VER]
-  - path: requirements/transport.md
-    status: draft
-    areas: [TRN]
-  - path: requirements/control.md
-    status: draft
-    areas: [CTL]
-  - path: requirements/ipc.md
-    status: normative
-    areas: [IPC]
-  - path: requirements/artifact.md
-    status: draft
-    areas: [ART]
-  - path: requirements/profile.md
-    status: draft
-    areas: [PROF]
-  - path: requirements/cli.md
-    status: draft
-    areas: [CLI]
   - path: model/digest-bodies.cddl
-    status: mixed
-    note: rules marked [fixture] are normative, the rest draft
+    kind: cddl
   - path: model/vocabularies.yaml
-    status: draft
-  - path: model/strict-yaml.md
-    status: normative
-    areas: [YAML]
+    kind: yaml
   - path: model/profile.schema.json
-    status: draft
+    kind: json-schema
   - path: model/transcript.schema.json
-    status: draft
+    kind: json-schema
   - path: state-machines/job.yaml
-    status: mixed
-    note: legal edges normative; daemon journal mapping and restart policy draft
+    kind: yaml
   - path: state-machines/crash-disposition.yaml
-    status: normative
+    kind: yaml
   - path: state-machines/permit.yaml
-    status: normative
+    kind: yaml
   - path: errors/registry.yaml
-    status: draft
+    kind: yaml
   - path: conformance/v1/manifest.json
-    status: normative
-    note: generated; lists every fixture file with its SHA-256
-  - path: mappings/rust.yaml
-    status: informative
-  - path: mappings/zig.yaml
-    status: informative
-  - path: mappings/cpp.yaml
-    status: informative
+    kind: conformance-manifest
 
 external:
   - path: api/arkforge.proto
-    status: normative
     role: IPC wire schema (arkforge.ipc.v1)
+  - path: api/versions.yaml
+    role: contract version pin
   - path: profiles/dayu200.yaml
-    status: normative
     role: published DeviceProfile data
   - path: profiles/dayu600.yaml
-    status: normative
     role: published research DeviceProfile data
   - path: test/transcripts/dayu200-gj4-ecamp-96effff15.yaml
-    status: normative
     role: golden transcript used by AF-CONF-PLAN-003
   - path: crates/arkforge-conformance
-    status: tooling
     role: fixture generator and drift guard (not part of the spec)
 
 suites:

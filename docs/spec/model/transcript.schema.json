@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://arkforge.dev/spec/v1/model/transcript.schema.json",
   "title": "ArkForge transcript (arkforge.transcript/v1)",
-  "description": "A recorded device interaction, read through the strict YAML subset; scalars arrive as text. status: draft (extracted from crates/arkforge-transport/src/transcript.rs parse). See docs/spec/model/transcript.md for semantics and the digest.",
+  "description": "A recorded device interaction, read through the strict YAML subset; scalars arrive as text (crates/arkforge-transport/src/transcript.rs parse).",
   "type": "object",
   "required": ["schemaVersion", "transcript", "records"],
   "$defs": {
