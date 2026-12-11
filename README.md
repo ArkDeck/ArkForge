@@ -229,8 +229,8 @@ Fuzz targets live under [`fuzz/`](fuzz/).
 
 ## Documentation
 
-- [Normative, language-neutral specification](docs/spec/manifest.yaml) — state machines, digest models,
-  stable errors, requirements, and conformance fixtures
+- [Machine-readable specification](docs/spec/manifest.yaml) — state machines, digest models,
+  stable errors, and conformance fixtures
 - [Hardware and acceptance evidence](docs/evidence/) and the [evidence ledger](docs/evidence/ledger.md)
 - [ArkDeck consumer contract and version pin](docs/arkdeck-contract.md)
 - [Changelog](CHANGELOG.md)

@@ -178,8 +178,7 @@ handles the ramdisk case above; it does not replace the guide.
 
 `arkforge_arkdeck_adapter::maintenance` exposes `verify` and `restore` as typed,
 in-process workflows over Runtime-owned ports. They do not spawn the standalone
-CLI or acquire its authority. The port contract is
-`docs/spec/ports/authority-maintenance.md`. This API leaves the IPC Hello,
+CLI or acquire its authority. This API leaves the IPC Hello,
 step/control tables, and their `1.0.0` identity strings unchanged.
 
 Consume it by advancing the same 40-hex `rev` on every ArkForge crate to a

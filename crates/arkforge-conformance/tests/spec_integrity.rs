@@ -1,5 +1,5 @@
-//! Executable spec-integrity guards replacing prose rules from AUTHORING.md,
-//! GROWTH.md, state-machines/README.md, conformance/README.md, and AGENTS.md.
+//! Executable spec-integrity guards over machine-readable schemas, YAML tables,
+//! and conformance fixtures under `docs/spec/`.
 
 use arkforge_core::yaml::{self, YamlValue};
 use arkforge_engine::JobState;
@@ -73,7 +73,7 @@ fn manifest_matches_committed_spec_tree_and_suite_counts() {
             .and_then(YamlValue::as_scalar)
             .expect("manifest.files[].path");
         assert!(
-            spec.join(rel).exists(),
+            spec.join(rel).is_file(),
             "docs/spec/manifest.yaml lists missing file: {rel}"
         );
         assert!(
@@ -98,23 +98,32 @@ fn manifest_matches_committed_spec_tree_and_suite_counts() {
     }
 
     // Every non-fixture file under docs/spec/ (except manifest.yaml itself) must
-    // be listed in manifest.yaml so no orphan prose or schema accumulates silently.
+    // be machine-readable (.yaml, .json, .cddl) and listed in manifest.yaml.
     let mut actual_files = Vec::new();
     collect_files(&spec, &["v1"], &mut actual_files);
+    if spec.join("conformance/v1/manifest.json").is_file() {
+        actual_files.push(spec.join("conformance/v1/manifest.json"));
+    }
+    let mut on_disk = BTreeSet::new();
     for file in actual_files {
         let rel = file
             .strip_prefix(&spec)
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        if rel == "manifest.yaml" {
-            continue;
-        }
+        let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
         assert!(
-            declared_files.contains(&rel),
-            "docs/spec/{rel} exists on disk but is missing from docs/spec/manifest.yaml"
+            matches!(ext, "yaml" | "json" | "cddl"),
+            "non-machine-readable file under docs/spec/: {rel}"
         );
+        if rel != "manifest.yaml" {
+            on_disk.insert(rel);
+        }
     }
+    assert_eq!(
+        declared_files, on_disk,
+        "docs/spec/manifest.yaml file inventory drifted from disk"
+    );
 
     // Suite case counts in manifest.yaml must match docs/spec/conformance/v1/<suite>/.
     let mut declared_suites = BTreeMap::new();
@@ -295,9 +304,6 @@ fn job_state_machine_yaml_matches_rust_transition_table() {
 
 #[test]
 fn fuzz_seeds_and_conformance_tree_stay_within_size_budget() {
-    // Replaces GROWTH.md prose limits with executable bounds:
-    // - each reviewed fuzz seed under fuzz/corpus/*/seed-* stays <= 64 KiB
-    // - docs/spec/conformance/v1 stays <= 5 MiB total
     const MAX_SEED_BYTES: u64 = 64 * 1024;
     const MAX_CONFORMANCE_TOTAL_BYTES: u64 = 5 * 1024 * 1024;
 
@@ -330,91 +336,4 @@ fn fuzz_seeds_and_conformance_tree_stay_within_size_budget() {
         total_bytes <= MAX_CONFORMANCE_TOTAL_BYTES,
         "docs/spec/conformance/v1 is {total_bytes} bytes, exceeding the 5 MiB budget"
     );
-}
-
-#[test]
-fn requirement_files_follow_authoring_contract() {
-    // Replaces AUTHORING.md prose rules:
-    // - every requirements/*.md declares a valid file status
-    // - every ### AF-<AREA>-<NNN> uses a known area and is globally unique
-    let valid_statuses = ["normative", "draft", "informative", "withdrawn"];
-    let valid_areas = [
-        "DIG", "ID", "ART", "PROF", "PLAN", "PROJ", "EFF", "AUTH", "ENG", "JRN", "CRASH", "REC",
-        "VER", "TRN", "CTL", "IPC", "CLI", "PORT", "YAML",
-    ];
-
-    let spec = spec_root();
-    let mut req_files = Vec::new();
-    collect_files(&spec.join("requirements"), &[], &mut req_files);
-    req_files.push(spec.join("model/strict-yaml.md"));
-    req_files.sort();
-
-    let mut seen_ids = BTreeMap::new();
-    for file in req_files {
-        if file.extension().and_then(|e| e.to_str()) != Some("md") {
-            continue;
-        }
-        let rel = file
-            .strip_prefix(&spec)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        let text = std::fs::read_to_string(&file).expect("requirement file");
-        let file_status = text
-            .lines()
-            .take(10)
-            .find_map(|line| line.strip_prefix("status: "))
-            .map(str::trim)
-            .unwrap_or_else(|| panic!("{rel} is missing a top-level `status:` header"));
-        assert!(
-            valid_statuses
-                .iter()
-                .any(|allowed| file_status.starts_with(allowed)),
-            "{rel} has unrecognized status `{file_status}`"
-        );
-
-        for (index, line) in text.lines().enumerate() {
-            if let Some(rest) = line.strip_prefix("### AF-") {
-                let id_tail = rest
-                    .split_once(' ')
-                    .map(|(id, _)| id)
-                    .unwrap_or(rest)
-                    .trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
-                let full_id = format!("AF-{id_tail}");
-                let area = id_tail.split('-').next().unwrap_or("");
-                assert!(
-                    valid_areas.contains(&area),
-                    "{rel}:{}: requirement {full_id} uses unknown area `{area}`",
-                    index + 1
-                );
-                if let Some(previous) = seen_ids.insert(full_id.clone(), rel.clone()) {
-                    panic!(
-                        "duplicate requirement id {full_id} in {previous} and {rel}:{}",
-                        index + 1
-                    );
-                }
-            }
-        }
-    }
-    assert!(!seen_ids.is_empty());
-}
-
-#[test]
-fn cli_spec_cites_no_removed_commands() {
-    let cli_md = std::fs::read_to_string(spec_root().join("requirements/cli.md"))
-        .expect("docs/spec/requirements/cli.md");
-    for removed in [
-        "`doctor`",
-        "`flash apply`",
-        "`flash assess`",
-        "`job watch",
-        "`device show`",
-        "`device probe`",
-        "`artifact inspect`",
-    ] {
-        assert!(
-            !cli_md.contains(removed),
-            "docs/spec/requirements/cli.md still cites removed CLI command {removed}"
-        );
-    }
 }

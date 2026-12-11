@@ -428,7 +428,7 @@ pub fn populate(tree: &mut Tree) {
     );
 
     // Additional crash-derivation safety cases appended after AF-CONF-CRASH-021
-    // to preserve existing case numbering (AUTHORING.md §2).
+    // to preserve existing case numbering.
     let extra_cases: Vec<(&str, Vec<&str>, Vec<Step>)> = vec![
         (
             "two permits: an earlier unresolved permit is never masked by a later permit",

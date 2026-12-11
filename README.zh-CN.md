@@ -209,7 +209,7 @@ libFuzzer 目标位于 [`fuzz/`](fuzz/)。
 
 ## 文档
 
-- [语言无关规范正本](docs/spec/manifest.yaml) — 状态机、摘要模型、错误码、需求与 conformance fixtures
+- [机器可读规范清单](docs/spec/manifest.yaml) — 状态机、摘要模型、错误码与 conformance fixtures
 - [真机与验收证据](docs/evidence/)及[证据账本](docs/evidence/ledger.md)
 - [ArkDeck 消费契约与版本钉扎](docs/arkdeck-contract.md)
 - [变更记录](CHANGELOG.md)

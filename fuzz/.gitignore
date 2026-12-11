@@ -1,7 +1,7 @@
 target
 artifacts
 # libFuzzer adds campaign inputs next to the reviewed seeds. Only seed-*
-# files are part of the tree (spec/conformance/GROWTH.md).
+# files are part of the tree.
 corpus/**
 !corpus/
 !corpus/*/
