@@ -2,16 +2,11 @@
 
 简体中文 · [English](README.md)
 
-[![Rust](https://github.com/ArkDeck/ArkForge/actions/workflows/rust.yml/badge.svg)](https://github.com/ArkDeck/ArkForge/actions/workflows/rust.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Rust](https://github.com/ArkDeck/ArkForge/actions/workflows/rust.yml/badge.svg)](https://github.com/ArkDeck/ArkForge/actions/workflows/rust.yml) [![Fuzz](https://github.com/ArkDeck/ArkForge/actions/workflows/fuzz.yml/badge.svg)](https://github.com/ArkDeck/ArkForge/actions/workflows/fuzz.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-ArkForge 是一个开源、设备无关的固件操作平台。它把固件解析、设备识别、刷写协议、
-USB 传输、验证与恢复收敛到一套原生 Rust 工作流中，既可以独立运行，也可以作为
-[ArkDeck](https://github.com/ArkDeck/ArkDeck)（[ArkDeck 组织](https://github.com/ArkDeck)的主工具集）
-的刷机层。Trace 工具在 [ArkTrace](https://github.com/ArkDeck/ArkTrace) 中。
+ArkForge 是一个开源、设备无关的固件操作平台，用 Rust 实现了固件解析、内容寻址存储、设备识别、原生刷写协议、刷后验证、任务恢复和独立救援。它既可以通过 `arkforge` 独立运行，也可以作为 [ArkDeck](https://github.com/ArkDeck/ArkDeck)（[ArkDeck 组织](https://github.com/ArkDeck)的主工具集）的刷机层；Trace 工具位于 [ArkTrace](https://github.com/ArkDeck/ArkTrace)。
 
-它不会“找到一台设备就开始刷”，而是先把设备、固件、Profile、数据影响和执行环境
-封进一份精确计划，再经过明确同意后执行，并为每一步留下可审计的记录。
+ArkForge 不会「找到一台设备就开始刷」，而是先把设备、固件、Profile、数据影响和执行环境封进一份计划，经明确同意后再执行，并为每一步留下可审计记录。
 
 ```text
 识别设备与固件 → 评估影响 → 封存计划 → 明确同意 → 执行 → 验证与恢复
@@ -19,209 +14,238 @@ USB 传输、验证与恢复收敛到一套原生 Rust 工作流中，既可以�
 
 ## 当前状态
 
-ArkForge 仍在开发中，目前处于**硬件准入阶段**。没有打过 tag 的发布版本，请从源码构建。
-生产支持注册表仍为空；普通用户请勿将它视为一键刷机工具。
+| 设备 | Profile | 当前能力 | 状态 |
+| --- | --- | --- | --- |
+| DAYU200（RK3568 / 原生 RockUSB） | [`dayu200.yaml`](profiles/dayu200.yaml) | 固件检查、设备观察、9 个分区完整覆写、read-domain-aware 逐分区验证、Normal 模式全范围 `flash verify`（支持通过临时 preboot ramdisk 在挂载前校验 `userdata`）、耐久核对与恢复、原生 RockUSB 救援 | 处于 `HardwareGated` 状态，真机写入需显式指定 `HardwareCampaign`。原生 RockUSB 执行层已完成多次真机全量刷写（见 [AF-V2 验收记录](docs/evidence/AF-V2-acceptance.md)与 [2026-08-19 实测记录](docs/evidence/runs/2026-08-19-dayu200-green-flash-and-native-cutover.md)）；独立 CLI 授权路径和救援路径仍需各自的受控真机验收与维护者审核。 |
+| DAYU600（uis7885 / PAC） | [`dayu600.yaml`](profiles/dayu600.yaml) | PAC 结构观察、Profile 候选、不可执行的 `PlanAssessment` | 仅限研究与计划评估。18 条执行证据门目前 0 条通过（17 条为 `MISSING`，第 18 条无旁路不变量持续处于 `HELD`），不提供刷写入口。 |
 
-| 设备 | 能力 | 状态 |
-| --- | --- | --- |
-| **DAYU200**（RK3568 / RockUSB） | 固件检查、设备观察、九分区完整覆写、逐分区验证、任务恢复、原生 RockUSB 救援 | 原生执行层已完成多次真机全量刷写；独立 CLI 授权链路与救援链路仍需各自的受控真机验收和维护者审核。见[AF-V2 验收](docs/evidence/AF-V2-acceptance.md)与[证据账本](docs/evidence/ledger.md) |
-| **DAYU600**（uis7885 / PAC） | PAC 结构观察、Profile 候选、不可执行的 PlanAssessment | 仅研究与计划评估；18 条执行证据门当前 0 条通过，不提供刷写入口 |
+`--hardware-campaign <campaign-id>` 用于开启具名、受控的真机验收，并把 campaign 标识封进每份计划摘要与回执。它不是 `--force`，不会跳过安全门，也不会自动把组合提升为 `ProductionVerified`。当前门控与实测细节见[证据账本](docs/evidence/ledger.md)。
 
-`--hardware-campaign` 只用于具名、受控的硬件验收。它不是 `--force`，不会跳过安全门，
-也不会自动发布生产支持。当前细节见[证据账本](docs/evidence/ledger.md)。
+## 架构与安全边界
+
+ArkForge 把授权（Authority）和执行（Mechanics）拆成两层。授权方决定谁可以对哪台设备执行什么操作，并为每一步签发单次 permit；`arkforged` 执行层只负责把已授权计划落实到固件格式、Provider 和原生 USB 传输，`arkforge-core` 不引入任何具体产品的类型。
+
+```text
+arkforge CLI + arkforge-standalone         ArkDeck (ArkForgeSDK / arkforge-arkdeck-adapter)
+                │                                                │
+                │   owner-only Unix sockets (Protobuf IPC v1)    │
+                │   public.sock     (read-only)                  │
+                │   controller.sock (execution & permits)        │
+                ▼                                                ▼
+                 arkforged (isolated runtime namespace per authority)
+                  ├─ arkforge-artifact   content-addressed store & parsers
+                  ├─ arkforge-core       profiles, plans, digests, projections
+                  ├─ arkforge-provider   device lowering (Rockchip / Unisoc)
+                  ├─ arkforge-engine     hash-chained journal, permits, recovery
+                  └─ arkforge-usb        native RockUSB over macOS IOKit
+```
+
+独立 CLI 与 ArkDeck 使用各自的 runtime namespace，不能接管对方已配对的守护进程。DAYU200 的枚举、Loader 切换、分区读写、复位和 read-domain-aware 验证都在 `arkforged` 内通过原生 RockUSB 完成，不安装也不调用厂商 RockUSB 刷写工具。
+
+安全与实现约束如下：
+
+- 每份计划绑定一次具名的设备 observation；未匹配、匹配多台或设备身份变化都会在写入前被拒绝。
+- 固件先进入 SHA-256 内容寻址存储，调用方路径不进入计划；计划用确定性 CBOR 和 SHA-256 封存固件、Profile、工具链、数据影响、成熟度与授权方。
+- 执行必须提供完整的计划摘要和全部 acknowledgement token，没有 `--yes` 或 `--force`。
+- 哈希链 journal 在副作用前持久化 intent；结果不确定的写入在重启后不会自动 replay，需要通过只读核对并生成独立的取代计划来恢复。
+- 正常刷写与原生 RockUSB 救援使用各自的计划、收据与证据域，不会静默降级。
+- 运行时工作区没有第三方 crate（由 `architecture_guard` 强制检查）。SHA-256、HMAC-SHA-256、RFC 8949 deterministic CBOR、DEFLATE/gzip、CRC-32、tar、Protobuf wire codec 和严格 YAML 都在仓内实现，并对照公开测试向量验证。绝大部分 crate 与可执行程序启用 `#![forbid(unsafe_code)]`，`unsafe` 只保留在 [`arkforge-usb`](crates/arkforge-usb) 的 macOS IOKit USB 批量传输边界以及 [`arkforge-core`](crates/arkforge-core) 的 aarch64 SHA-256 硬件加速模块中。
+- 同一套命令树生成人类可读输出、稳定 JSON/JSONL、带修复建议的错误对象以及 `bash`、`zsh`、`fish` 自动补全。核心语义由[机器可读规范清单](docs/spec/manifest.yaml)（`1.0.0-draft.6`）和 16 套 conformance 测试夹具定义。
 
 ## 环境要求
 
-- 通过 [`rust-toolchain.toml`](rust-toolchain.toml) 跟随 Rust stable；最低支持 Rust 1.100.1 / Edition 2024
-- 仅支持 macOS 宿主（通过 IOKit 提供原生 USB）。不支持 Linux 与 Windows 宿主
-- Swift 6.0 及以上，仅 Swift SDK（`swift test`）需要
-- Python 3，仅 [`hack/`](hack/) 中的 preboot 与启动循环恢复脚本需要
-- [`just`](https://github.com/casey/just)（可选），用于根目录 [`justfile`](justfile) 中的快捷命令
+- macOS 宿主（通过 IOKit 提供原生 USB）；不支持 Linux 与 Windows。
+- Rust stable，通过 [`rust-toolchain.toml`](rust-toolchain.toml) 指定；最低支持 Rust 1.100.1，Edition 2024。
+- Swift 6.0 及以上（macOS 13 及以上），仅运行 [`ArkForgeSDK`](swift/ArkForgeSDK) 测试（`swift test`）时需要。
+- Python 3，仅运行 [`hack/`](hack/) 中的 preboot 固件准备脚本和启动循环恢复脚本时需要。
+- [`just`](https://github.com/casey/just)（可选），用于根目录 [`justfile`](justfile) 中的快捷命令。
 
-运行时工作区没有第三方 crate。SHA-256、deterministic CBOR、DEFLATE、tar 和 Protobuf wire
-codec 均在仓内实现，并使用公开测试向量验证（由 `architecture_guard` 强制检查）。
+## 构建与使用
 
-## 构建
+### 从源码构建
 
 ```bash
 git clone https://github.com/ArkDeck/ArkForge.git
 cd ArkForge
 rustup update stable
 cargo build --workspace
-target/debug/arkforge
+./target/debug/arkforge
 ```
 
-不带子命令的 `arkforge` 等价于 `arkforge status`：它只报告主机、runtime、设备、
-artifact、任务与 blocker，不会为了回答状态而启动 runtime 或修改设备。
+不带子命令运行 `arkforge` 等价于 `arkforge status`。它只读汇总宿主、runtime、设备、artifact、任务与 blocker 状态，不会为了查询状态而启动 `arkforged`，也不会修改设备。
 
-## 使用 ArkForge
+### 查看设备、固定工具绑定与导入固件
 
-查看环境并发现设备：
-
-```bash
-target/debug/arkforge status
-target/debug/arkforge device list --deep
-```
-
-需要 runtime 的命令会按配置自动拉起本地 `arkforged`。如果不希望自动启动，使用
-`--no-auto-start`。复用的 HDC 绑定必须同时固定绝对路径与文件摘要：
+需要 runtime 的命令会按配置自动启动本地已配对的 `arkforged`；如果不希望自动启动，传入 `--no-auto-start`。复用的 HDC 绑定必须同时指定绝对路径和文件 SHA-256。
 
 ```bash
-target/debug/arkforge config set \
-  hdc.path=/usr/local/bin/hdc hdc.sha256=<64hex>
-target/debug/arkforge config show
-```
+# 发现设备并探测候选 Profile
+./target/debug/arkforge device list --deep
 
-固件先进入内容寻址存储。导入会返回 artifact ID、manifest 摘要、候选 Profile 与当前
-可匹配的设备：
+# 固定可复用的 HDC 路径与摘要
+./target/debug/arkforge config set \
+  hdc.path=/usr/local/bin/hdc \
+  hdc.sha256=<64hex>
+./target/debug/arkforge config show
 
-```bash
-target/debug/arkforge artifact import --file ./firmware.tar.gz
-target/debug/arkforge artifact show \
+# 将固件导入内容寻址存储并查看 Profile 覆盖情况
+./target/debug/arkforge artifact import --file ./firmware.tar.gz
+./target/debug/arkforge artifact show \
   --artifact <artifact-id> \
   --profile-file profiles/dayu200.yaml
 ```
 
-有人值守的终端里，正常刷写入口是一条命令：
+### 刷写设备
+
+在生产支持发布前，任何真实写入都必须使用同一个显式 `--hardware-campaign <campaign-id>` 启动配对 runtime，并在 plan 与 apply 命令中重复指定同一个 campaign 标识；campaign 不会隐式继承。
+
+在有人值守的终端里，可以用单命令入口完成导入、识别、封存计划、确认与写入：
 
 ```bash
-target/debug/arkforge flash run --file ./firmware.tar.gz
+./target/debug/arkforge flash run --file ./firmware.tar.gz
 ```
 
-ArkForge 只在 stdin、stdout、stderr 都是 TTY、输出为 human 且没有 `--no-input` 时展示
-交互确认。重定向、管道和结构化输出始终走非交互路径，不会挂起等待输入。
+只有当 stdin、stdout、stderr 均为 TTY、输出格式为 `human` 且未指定 `--no-input` 时，ArkForge 才会展示交互确认。管道、重定向和结构化输出（`--output json|jsonl`）始终走非交互路径，不会挂起等待输入，而是返回带封存计划与精确 `apply` 命令的拒绝响应。
 
-需要分阶段评审时，先封存计划，再原样带回 plan ID、摘要和全部 acknowledgement token：
+需要分阶段评审，或由脚本与 Agent 调用时，先封存计划，再原样带回 plan ID、摘要和全部 acknowledgement token：
 
 ```bash
-target/debug/arkforge flash plan \
+# 仅评估，不封存计划
+./target/debug/arkforge flash plan --file ./firmware.tar.gz --assess-only
+
+# 绑定精确 Profile 与设备 observation 并封存计划
+./target/debug/arkforge flash plan \
   --file ./firmware.tar.gz \
   --profile org.openharmony.dayu200@1.0.0 \
   --device <observation-id>
 
-target/debug/arkforge apply \
+# 核对摘要与全部 acknowledgement token 后执行
+./target/debug/arkforge apply \
   --plan <plan-id> \
   --expect-plan-sha256 <sha256> \
   --ack <token>
 ```
 
-在生产支持发布前，任何真实写入都还必须进入明确授权的 hardware campaign，并满足对应
-设备、固件、toolchain、平台和 authority 的成熟度要求。
+### 验证、恢复与救援
 
-DAYU200 完成刷写并回到 Normal 模式后，可补验原 Job 的完整镜像范围：
-
-```bash
-target/debug/arkforge --output json flash verify \
-  --job <job-id> --hardware-campaign <campaign-id>
-```
-
-Runtime 从原封存计划读取范围和 SHA-256，检查当前分区映射与挂载状态，并另存验证记录。
-它能补验 Loader 读取窗口之外的静态分区；启动后可写挂载的 `userdata` 返回明确的
-`typedSkip`。退出码 0 表示全部镜像范围匹配，9 表示存在跳过，7 表示验证失败。
-原 Job 的历史收据不会改变。
-
-临时验收 ramdisk 导致开发板陷入重启循环、且原任务已确认完成最后一次重启时，可使用
-[`hack/restore-boot-loop.py`](hack/restore-boot-loop.py)。它核对同一块开发板的 Normal/Loader 身份，
-通过 Runtime 单次提交恢复并做完整哈希验证；没有 USB 枚举时，仍需手动让开发板进入 Loader 模式。
-
-不要猜参数或复用历史命令。当前二进制可以输出完整的人类帮助、稳定 JSON 契约和 shell
-completion：
+DAYU200 完成刷写并回到 Normal 模式，且已配置固定摘要的 HDC 后，可以在 Normal 模式下补验原 Job 的完整镜像范围（覆盖 Loader 读取窗口之外的静态分区）：
 
 ```bash
-target/debug/arkforge help --all --format json
-target/debug/arkforge completion --shell zsh
+./target/debug/arkforge --output json flash verify \
+  --job <job-id> \
+  --hardware-campaign <campaign-id>
 ```
 
-## 安全默认值
+验证范围和期望 SHA-256 仅来自已完成 Job 的封存计划，结果另存为独立验证记录，不会改动历史 Job 收据。退出码 `0` 表示全部镜像范围匹配，`9` 表示无失败但存在显式跳过（例如启动后可写挂载的 `userdata`），`7` 表示验证失败。如果需要在首次可写挂载前校验 `userdata`，先用 `arkforge artifact preboot-ramdisk` 生成临时验收 ramdisk，再通过 `--preboot-ramdisk <sha256>` 传入 `flash verify`。
 
-- **精确目标**：计划绑定一次具名的设备 observation；零台、多台或身份变化都会在修改前拒绝。
-- **内容寻址**：固件按摘要存储，调用方路径不会进入计划；计划同时绑定 Profile、toolchain、
-  effects 与 authority。
-- **精确同意**：执行必须匹配完整 plan digest 和 acknowledgement 集合，不提供宽泛的
-  `--yes` 或 `--force`。
-- **不盲目重试**：耐久 journal 记录执行边界；结果不确定的写入在重启后永不自动 replay。
-- **显式救援**：normal flash 与 rescue 使用不同的计划、收据和证据域，不会静默降级。
-- **Agent-native**：同一命令树生成稳定 JSON/JSONL、typed error、可执行修复建议和 completion。
+其他恢复与救援入口：
 
-DAYU200 的枚举、Loader 切换、分区读写、复位和 read-domain-aware verification 均由
-`arkforged` 的原生 RockUSB 实现；ArkForge 不安装或调用 vendor RockUSB 刷写工具。
+- `arkforge job reconcile --job <job-id>`：只读评估未决任务的可能影响，不自动 replay，也不乐观改判原任务状态。
+- `arkforge job recover --job <job-id> ...`：针对完整的未决集合封存独立的取代计划。
+- `arkforge rescue <list|inspect|read|plan|apply>`：在独立计划与收据域内执行原生 RockUSB 救援。
+- `arkforge flash restore-ramdisk` 与 [`hack/restore-boot-loop.py`](hack/restore-boot-loop.py)：临时验收 ramdisk 导致已确认最终重启的 DAYU200 进入重启循环时，恢复原固定 ramdisk 并做完整哈希验证；没有 USB 枚举时仍需手动进入 Loader 模式。
 
-## 接入方式
+### 命令总览
 
-| 接口 | 用途 |
+| 命令 | 用途 |
 | --- | --- |
-| `arkforge` | 面向开发者与 Agent 的统一 CLI；覆盖 status、device、artifact、flash、apply、job 与 rescue |
-| `arkforged` | 本地 mechanics daemon；负责解析、协议、USB、写入、验证和耐久状态 |
-| [`arkforge-client`](crates/arkforge-client) | Rust application API 与 typed client |
-| [`ArkForgeSDK`](swift/ArkForgeSDK) | Swift 的 `ArkForgeProtocol` 与 `ArkForgeClient` |
-| [`arkforge-arkdeck-adapter`](crates/arkforge-arkdeck-adapter) | 让 ArkDeck 承担 authority，不向 ArkForge Core 引入 ArkDeck 类型 |
+| `status` | 只读汇总宿主、runtime、设备、artifact、任务与 blocker 状态 |
+| `device <list\|wait>` | 发现、深度探测并等待精确的设备 observation |
+| `artifact <import\|list\|show\|preboot-ramdisk>` | 管理内容寻址固件对象与 preboot ramdisk |
+| `flash <run\|plan\|verify\|restore-ramdisk>` | 暂存、封存、执行、验证与恢复正常固件操作 |
+| `apply` / `watch` / `cancel` | 执行已封存计划、跟踪耐久任务事件或在安全边界取消任务 |
+| `job <list\|show\|reconcile\|recover>` | 查看耐久任务、评估未知结果并封存取代恢复计划 |
+| `rescue <list\|inspect\|read\|plan\|apply>` | 使用独立计划与收据域的原生 RockUSB 救援 |
+| `daemon <run\|start\|stop>` | 管理本地配对的 supervisor 与 `arkforged` 守护进程 |
+| `config <show\|set\|unset\|add\|remove>` | 绑定摘要固定的工具、签名策略与附加 Profile |
+| `signing verify` | 离线检查 Mach-O 签名与空 entitlement 契约（`development` / `release`） |
+| `completion` / `help` | 生成 `bash`、`zsh`、`fish` 自动补全和完整 JSON 帮助契约 |
 
-独立 CLI 和 ArkDeck 使用不同的 runtime namespace，不能接管彼此已经配对的 daemon。
-Authority 决定“谁可以对哪台设备执行什么”；ArkForge mechanics 只负责把已授权计划正确地
-落实到具体固件格式、Provider 与 Transport。
+不要猜测参数或复用历史命令名，直接从当前二进制查询完整帮助与补全：
 
-## 开发
+```bash
+./target/debug/arkforge help --all --format json
+./target/debug/arkforge completion --shell zsh
+```
+
+## 接入方式与 SDK
+
+| 接口 | 路径 | 职责 |
+| --- | --- | --- |
+| `arkforge` | [`cmd/arkforge-cli`](cmd/arkforge-cli) | 面向开发者、脚本与 Agent 的统一 CLI |
+| `arkforged` | [`cmd/arkforged`](cmd/arkforged) | 本地 mechanics 守护进程（`public.sock` 只读，`controller.sock` 负责执行与 permit） |
+| `arkforge-client` | [`crates/arkforge-client`](crates/arkforge-client) | Rust 本地 IPC 客户端（`PublicClient`、`ControllerClient`），位于授权层之下，不负责签发 permit |
+| `arkforge-standalone` | [`crates/arkforge-standalone`](crates/arkforge-standalone) | 可复用的独立 Rust 授权层（守护进程监管、配对、HDC 控制、审批记录、preboot 与配置） |
+| `ArkForgeSDK` | [`swift/ArkForgeSDK`](swift/ArkForgeSDK) | Swift 6 / macOS 13+ SDK（`ArkForgeProtocol`、`ArkForgeClient` 与发布包 manifest 校验） |
+| `arkforge-arkdeck-adapter` | [`crates/arkforge-arkdeck-adapter`](crates/arkforge-arkdeck-adapter) | ArkDeck 步骤与控制准入映射表、消费契约常量（`arkforge-contract-v1.0.0`、IPC `1.0`）以及进程内维护工作流（`verify`、`restore`） |
+
+外部 Rust 消费方需将所有 `arkforge-*` crate 钉扎到同一个 40 位 hex commit，而不使用 tag 或分支。握手常量与兼容规则见 [docs/arkdeck-contract.md](docs/arkdeck-contract.md) 和 [`api/versions.yaml`](api/versions.yaml)。
+
+## 开发与测试
+
+在仓库根目录执行 Rust 门禁检查和 Swift SDK 测试：
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-targets
+swift test
 ```
 
-根目录 [`justfile`](justfile) 封装了这些命令：
+修改规范或线协议编码后，运行 `cargo test -p arkforge-conformance`。仅在确认要做规范修订时运行 `cargo run -p arkforge-conformance -- generate`，并逐项审阅生成的字节 diff。
+
+根目录 [`justfile`](justfile) 封装了常用开发命令（`just` 不是运行时依赖）：
 
 | 命令 | 执行内容 |
 | --- | --- |
 | `just build` | `cargo build --workspace` |
 | `just test` | `cargo test --workspace --all-targets` |
-| `just lint` | 带 `-D warnings` 的 clippy |
+| `just lint` | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `just fmt` | `cargo fmt --all`（就地格式化） |
-| `just ci` | [`rust.yml`](.github/workflows/rust.yml) 中的宿主检查：格式检查、preboot 脚本测试、clippy、workspace 测试和 `swift test` |
+| `just ci` | 执行 [`rust.yml`](.github/workflows/rust.yml) 中的全部宿主检查：格式检查、preboot 与启动循环脚本测试、clippy、workspace 测试和 `swift test` |
 
-`just` 只是开发便利，不是运行时依赖。
+### 持续集成与模糊测试
 
-### 持续集成
-
-| Workflow | 触发 | 宿主 | 运行内容 |
+| Workflow | 触发条件 | 运行环境 | 检查内容 |
 | --- | --- | --- | --- |
-| [`rust.yml`](.github/workflows/rust.yml) | push、pull request | `macos-latest` | `cargo fmt`、clippy `-D warnings`、`cargo test --workspace --all-targets`、Swift SDK、preboot 脚本 |
-| [`fuzz.yml`](.github/workflows/fuzz.yml) | push、pull request | `ubuntu-latest` | 对 [`fuzz/`](fuzz/) 中每个 target 做限时的 `cargo-fuzz` 冒烟 |
-| [`fuzz-nightly.yml`](.github/workflows/fuzz-nightly.yml) | 每晚、手动 | `ubuntu-latest` | 每个 target 更长时间的 libFuzzer 运行 |
+| [`rust.yml`](.github/workflows/rust.yml) | push、pull request | `macos-latest` | `cargo fmt`、clippy `-D warnings`、`cargo test --workspace --all-targets`、`swift test` 以及 `hack/` 下的脚本测试 |
+| [`fuzz.yml`](.github/workflows/fuzz.yml) | push、pull request | `ubuntu-latest` | 对 [`fuzz/`](fuzz/) 中 6 个目标（`tar`、`deflate`、`cbor`、`protobuf`、`artifact-import`、`profile`）做限时 `cargo-fuzz` 冒烟 |
+| [`fuzz-nightly.yml`](.github/workflows/fuzz-nightly.yml) | 每晚、手动触发 | `ubuntu-latest` | 对这 6 个目标做更长时间的 libFuzzer 运行 |
 
-每次 `cargo test` 也会运行带种子的解析器变异测试
-（[`crates/arkforge-artifact/tests/parser_fuzz.rs`](crates/arkforge-artifact/tests/parser_fuzz.rs)）；
-libFuzzer 目标位于 [`fuzz/`](fuzz/)。
+每次 `cargo test` 还会运行带种子的确定性解析器变异测试（见 [`crates/arkforge-artifact/tests/parser_fuzz.rs`](crates/arkforge-artifact/tests/parser_fuzz.rs)）；libFuzzer 目标与语料位于 [`fuzz/`](fuzz/)。
+
+打包带空 entitlements 的 macOS 签名发布包（`ArkForge.bundle`）见 [`packaging/macos/package-arkforge.sh`](packaging/macos/package-arkforge.sh)，离线验签使用 `arkforge signing verify`。
 
 ## 仓库结构
 
 | 路径 | 内容 |
 | --- | --- |
 | [`cmd/`](cmd/) | 可执行程序：`arkforge` CLI 与 `arkforged` 守护进程 |
-| [`crates/`](crates/) | 库 crate：core、artifact、engine、provider、transport、USB、platform、IPC、client、authority API、standalone authority、ArkDeck adapter 与 conformance |
-| [`swift/ArkForgeSDK/`](swift/ArkForgeSDK/) | Swift SDK，由根目录 [`Package.swift`](Package.swift) 构建 |
+| [`crates/`](crates/) | 零第三方运行时依赖的 Rust 库 crate（`core`、`authority-api`、`artifact`、`engine`、`provider`、`transport`、`usb`、`platform`、`ipc`、`client`、`standalone`、`arkdeck-adapter`、`conformance`） |
+| [`swift/ArkForgeSDK/`](swift/ArkForgeSDK/) | Swift 6 SDK，由根目录 [`Package.swift`](Package.swift) 构建 |
 | [`profiles/`](profiles/) | 设备 Profile（`dayu200.yaml`、`dayu600.yaml`） |
-| [`api/`](api/) | 协议定义 |
-| [`fuzz/`](fuzz/) | 独立的 `cargo-fuzz` 工作区 |
-| [`test/`](test/) | USB transcript fixture |
-| [`packaging/`](packaging/) | macOS 打包脚本与 entitlements |
-| [`hack/`](hack/) | preboot 固件准备与启动循环恢复脚本 |
-| [`docs/`](docs/) | 规范、证据与消费契约 |
+| [`api/`](api/) | 本地 IPC Protobuf 定义（`arkforge.proto`）与契约版本标识（`versions.yaml`） |
+| [`docs/`](docs/) | 机器可读规范、真机证据与消费契约 |
+| [`fuzz/`](fuzz/) | 独立的 `cargo-fuzz` 工作区，排除在运行时依赖之外 |
+| [`test/`](test/) | 采集与合成的 USB transcript 测试夹具 |
+| [`packaging/`](packaging/) | macOS 发布包签名脚本与空 entitlements 配置 |
+| [`hack/`](hack/) | preboot 固件准备、启动循环恢复脚本及其测试 |
 
 ## 文档
 
-- [机器可读规范清单](docs/spec/manifest.yaml) — 状态机、摘要模型、错误码与 conformance fixtures
+- [机器可读规范清单](docs/spec/manifest.yaml)（`1.0.0-draft.6`）——状态机、摘要模型、稳定错误码与 conformance 测试夹具
 - [真机与验收证据](docs/evidence/)及[证据账本](docs/evidence/ledger.md)
-- [ArkDeck 消费契约与版本钉扎](docs/arkdeck-contract.md)
+- [ArkDeck 消费契约与版本钉扎](docs/arkdeck-contract.md)（[`api/versions.yaml`](api/versions.yaml)）
 - [变更记录](CHANGELOG.md)
 
 ## 参与贡献
 
-[AGENTS.md](AGENTS.md) 规定了 Agent 与维护者的边界。社区规范见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+[AGENTS.md](AGENTS.md) 规定了 Agent 与维护者的边界，社区规范见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
 ## 安全
 
-漏洞请按 [SECURITY.md](SECURITY.md) 私下报告，不要为安全问题开公开 issue。
+请按 [SECURITY.md](SECURITY.md) 通过 [GitHub Security Advisories](https://github.com/ArkDeck/ArkForge/security/advisories/new) 私下报告漏洞，不要为安全问题开公开 issue。
 
-## License
+## 许可证
 
 ArkForge 以 [MIT License](LICENSE) 发布。
